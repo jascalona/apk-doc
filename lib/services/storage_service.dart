@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:apk_doc/models/document_file_model.dart';
 import 'package:apk_doc/models/module_model.dart';
+import 'package:flutter/services.dart' show ByteData, rootBundle;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -18,6 +19,8 @@ import 'package:path_provider/path_provider.dart';
 class StorageService {
   static const String metadataFileName = 'module.json';
   static const Set<String> supportedExtensions = {'pdf', 'txt'};
+  static const String defaultGuideAssetPath = 'assets/docs/guia_uso_apkdoc.pdf';
+  static const String defaultGuideFileName = 'Manual_de_Uso_ApkDoc.pdf';
 
   final Directory? baseDirOverride;
   Directory? _cachedRootDir;
@@ -79,8 +82,8 @@ class StorageService {
     return dir;
   }
 
-  /// Crea dos módulos de ejemplo la primera vez que se abre la app,
-  /// para que el usuario vea carpetas reales y archivos `.txt` desde el minuto 1.
+  /// Crea el módulo inicial por defecto ("Guía de Uso") con el PDF oficial
+  /// paso a paso la primera vez que se abre la app.
   Future<void> ensureInitialized() async {
     final Directory root = await getRootDirectory();
     final File marker = File(p.join(root.path, '.initialized'));
@@ -89,41 +92,54 @@ class StorageService {
     final Directory modulesDir = await getModulesDirectory();
     final List<FileSystemEntity> existing = await modulesDir.list().toList();
     if (existing.isEmpty) {
-      final DocModule acModule = await createModule(
-        name: 'Aire Acondicionado',
-        iconKey: 'ac_unit',
-      );
-      await createOrUpdateTextDocument(
-        module: acModule,
-        fileName: 'checklist_mantenimiento.txt',
-        content:
-            'GUÍA RÁPIDA DE MANTENIMIENTO A/C\n'
-            '=================================\n\n'
-            '1. Desconectar alimentación eléctrica antes de abrir la unidad.\n'
-            '2. Revisar y limpiar filtros de aire y serpentín evaporador.\n'
-            '3. Verificar presiones de gas refrigerante y consumo del compresor.\n'
-            '4. Comprobar drenaje de condensado y estado del capacitor.\n\n'
-            'Tip: Puedes importar tus manuales PDF en este módulo con el botón +.',
-      );
-
-      final DocModule electronicsModule = await createModule(
-        name: 'Circuitos Electrónicos',
-        iconKey: 'memory',
-      );
-      await createOrUpdateTextDocument(
-        module: electronicsModule,
-        fileName: 'diagnostico_fuentes.txt',
-        content:
-            'NOTAS DE DIAGNÓSTICO EN PLACAS\n'
-            '==============================\n\n'
-            '- Inspección visual: capacitores inflados, resistencias quemadas o pistas abiertas.\n'
-            '- Medir continuidad en fusible principal y puente rectificador.\n'
-            '- Verificar voltajes de salida en reguladores (3.3V, 5V, 12V).\n'
-            '- Usar fuente regulada con límite de corriente al detectar cortocircuitos.',
-      );
+      await installDefaultGuideModule();
     }
 
     await marker.writeAsString(DateTime.now().toIso8601String());
+  }
+
+  /// Instala (o vuelve a generar si el usuario la pide) la carpeta inicial
+  /// "Guía de Uso" con el manual oficial en formato PDF.
+  Future<DocModule> installDefaultGuideModule() async {
+    final Directory modulesDir = await getModulesDirectory();
+    final Directory guideDir = Directory(p.join(modulesDir.path, 'guia_de_uso'));
+
+    DocModule guideModule;
+    if (await guideDir.exists()) {
+      guideModule = await _readModuleFromDirectory(guideDir);
+    } else {
+      guideModule = await createModule(
+        name: 'Guía de Uso',
+        iconKey: 'menu_book',
+      );
+    }
+
+    final File targetPdf = File(
+      p.join(guideModule.directoryPath, defaultGuideFileName),
+    );
+    if (!await targetPdf.exists()) {
+      final Uint8List? pdfBytes = await _loadBundledGuidePdfBytes();
+      if (pdfBytes != null && pdfBytes.isNotEmpty) {
+        await targetPdf.writeAsBytes(pdfBytes, flush: true);
+        await _touchModuleTimestamp(guideModule);
+      }
+    }
+
+    return _readModuleFromDirectory(Directory(guideModule.directoryPath));
+  }
+
+  Future<Uint8List?> _loadBundledGuidePdfBytes() async {
+    try {
+      final ByteData data = await rootBundle.load(defaultGuideAssetPath);
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    } catch (_) {
+      // Fallback para pruebas unitarias en Dart puro sin Flutter binding.
+      final File localAsset = File(defaultGuideAssetPath);
+      if (await localAsset.exists()) {
+        return localAsset.readAsBytes();
+      }
+      return null;
+    }
   }
 
   /// Lee todas las subcarpetas dentro de `modulos/` y las convierte en `DocModule`.

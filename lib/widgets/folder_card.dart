@@ -2,6 +2,39 @@ import 'package:apk_doc/models/module_model.dart';
 import 'package:apk_doc/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 
+Path _buildFolderOutlinePath(Size size) {
+  final double w = size.width;
+  final double h = size.height;
+  const double r = 18;
+  const double tabHeight = 14;
+  final double tabWidth = w * 0.42;
+
+  return Path()
+    ..moveTo(0, r)
+    ..quadraticBezierTo(0, 0, r, 0)
+    ..lineTo(tabWidth - 10, 0)
+    ..quadraticBezierTo(tabWidth, 0, tabWidth + 8, tabHeight * 0.7)
+    ..quadraticBezierTo(tabWidth + 14, tabHeight, tabWidth + 24, tabHeight)
+    ..lineTo(w - r, tabHeight)
+    ..quadraticBezierTo(w, tabHeight, w, tabHeight + r)
+    ..lineTo(w, h - r)
+    ..quadraticBezierTo(w, h, w - r, h)
+    ..lineTo(r, h)
+    ..quadraticBezierTo(0, h, 0, h - r)
+    ..close();
+}
+
+/// Recorta el efecto hover/ripple exactamente a la silueta de la carpeta.
+class _FolderShapeClipper extends CustomClipper<Path> {
+  const _FolderShapeClipper();
+
+  @override
+  Path getClip(Size size) => _buildFolderOutlinePath(size);
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
+}
+
 /// Dibuja la silueta moderna de carpeta con pestaña superior izquierda,
 /// inspirada en el diseño de referencia (Drop Manager).
 class _FolderShapePainter extends CustomPainter {
@@ -17,7 +50,7 @@ class _FolderShapePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final Path path = _buildFolderPath(size);
+    final Path path = _buildFolderOutlinePath(size);
 
     if (hasShadow) {
       canvas.drawShadow(
@@ -38,28 +71,6 @@ class _FolderShapePainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2;
     canvas.drawPath(path, strokePaint);
-  }
-
-  Path _buildFolderPath(Size size) {
-    final double w = size.width;
-    final double h = size.height;
-    const double r = 18;
-    const double tabHeight = 14;
-    final double tabWidth = w * 0.42;
-
-    return Path()
-      ..moveTo(0, r)
-      ..quadraticBezierTo(0, 0, r, 0)
-      ..lineTo(tabWidth - 10, 0)
-      ..quadraticBezierTo(tabWidth, 0, tabWidth + 8, tabHeight * 0.7)
-      ..quadraticBezierTo(tabWidth + 14, tabHeight, tabWidth + 24, tabHeight)
-      ..lineTo(w - r, tabHeight)
-      ..quadraticBezierTo(w, tabHeight, w, tabHeight + r)
-      ..lineTo(w, h - r)
-      ..quadraticBezierTo(w, h, w - r, h)
-      ..lineTo(r, h)
-      ..quadraticBezierTo(0, h, 0, h - r)
-      ..close();
   }
 
   @override
@@ -106,20 +117,21 @@ class FolderCard extends StatelessWidget {
         : AppColors.surfaceSoft.withValues(alpha: 0.85);
     final Color iconFg = isHighlighted ? Colors.white : AppColors.primary;
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: CustomPaint(
-          painter: _FolderShapePainter(
-            fillColor: fill,
-            borderColor: border,
-            hasShadow: isHighlighted,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 24, 10, 14),
-            child: Column(
+    return CustomPaint(
+      painter: _FolderShapePainter(
+        fillColor: fill,
+        borderColor: border,
+        hasShadow: isHighlighted,
+      ),
+      child: ClipPath(
+        clipper: const _FolderShapeClipper(),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 24, 10, 14),
+              child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
@@ -230,6 +242,7 @@ class FolderCard extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }

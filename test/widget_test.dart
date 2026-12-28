@@ -93,6 +93,52 @@ void main() {
     expect(names, contains('aire_acondicionado/module.json'));
   });
 
+  test(
+    'ExportService restores a deleted module from its ZIP backup with icon and files intact',
+    () async {
+      final DocModule original = await storageService.createModule(
+        name: 'Instalación Flutter',
+        iconKey: 'phone_android',
+      );
+      await storageService.createOrUpdateTextDocument(
+        module: original,
+        fileName: 'pasos_sdk.txt',
+        content: 'flutter doctor -v',
+      );
+      await storageService.importDocumentBytes(
+        module: original,
+        fileName: 'guia_oficial.pdf',
+        bytes: Uint8List.fromList('%PDF-1.4\n%flutter\n'.codeUnits),
+      );
+
+      // 1. Respaldar en .zip
+      final ExportResult backup = await exportService.exportModuleToZip(
+        original,
+      );
+
+      // 2. Simular borrado accidental del módulo
+      await storageService.deleteModule(original);
+      expect(Directory(original.directoryPath).existsSync(), isFalse);
+
+      // 3. Restaurar desde el archivo .zip
+      final ImportBackupResult restored = await exportService
+          .importZipBackupFromFile(backup.zipFilePath);
+
+      expect(restored.restoredModulesCount, 1);
+      expect(restored.restoredModuleNames, contains('Instalación Flutter'));
+      expect(restored.restoredFilesCount, 2);
+
+      // 4. Confirmar que el módulo, su ícono y sus 2 archivos volvieron a disco
+      final List<DocModule> modules = await storageService.loadModules();
+      final DocModule recovered = modules.firstWhere(
+        (m) => m.folderName == original.folderName,
+      );
+      expect(recovered.name, 'Instalación Flutter');
+      expect(recovered.iconKey, 'phone_android');
+      expect(recovered.fileCount, 2);
+    },
+  );
+
   testWidgets('Mobile layout opens Drawer sidebar and navigates to module', (
     WidgetTester tester,
   ) async {
@@ -109,33 +155,38 @@ void main() {
         exportService: exportService,
       ),
     );
-    await pumpUntilFound(tester, find.text('Aire Acondicionado'));
+    await pumpUntilFound(tester, find.text('Guía de Uso'));
 
     expect(find.text('ApkDoc'), findsOneWidget);
-    expect(find.text('Aire Acondicionado'), findsWidgets);
+    expect(find.text('Guía de Uso'), findsWidgets);
 
     // Abrir Sidebar deslizable en móvil
     await tester.tap(find.byTooltip('Abrir menú lateral'));
     await tester.pumpAndSettle();
     expect(find.text('Exportar datos (.zip)'), findsOneWidget);
+    expect(find.text('Mis módulos'), findsOneWidget);
+
+    // Desplegar el dropdown de accesos rápidos en el Sidebar
+    await tester.tap(find.text('Mis módulos'));
+    await tester.pumpAndSettle();
 
     // Cerrar Sidebar tocando inicio
     await tester.tap(find.text('Módulos de conocimiento'));
     await tester.pumpAndSettle();
 
-    // Entrar al módulo "Aire Acondicionado"
-    await tester.tap(find.text('Aire Acondicionado').first);
+    // Entrar al módulo inicial "Guía de Uso" y verificar el PDF paso a paso
+    await tester.tap(find.text('Guía de Uso').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    await pumpUntilFound(tester, find.text('checklist_mantenimiento.txt'));
+    await pumpUntilFound(tester, find.text('Manual_de_Uso_ApkDoc.pdf'));
     await tester.pumpAndSettle();
 
-    expect(find.text('checklist_mantenimiento.txt'), findsOneWidget);
+    expect(find.text('Manual_de_Uso_ApkDoc.pdf'), findsOneWidget);
 
     // Cambiar de vista Canvas a vista Lista
     await tester.tap(find.byTooltip('Vista Lista'));
     await tester.pumpAndSettle();
-    expect(find.text('checklist_mantenimiento.txt'), findsOneWidget);
+    expect(find.text('Manual_de_Uso_ApkDoc.pdf'), findsOneWidget);
   });
 
   testWidgets(
@@ -155,21 +206,97 @@ void main() {
           exportService: exportService,
         ),
       );
-      await pumpUntilFound(tester, find.text('Aire Acondicionado'));
+      await pumpUntilFound(tester, find.text('Guía de Uso'));
 
-      // En tablet horizontal, el Sidebar ya está visible permanentemente sin botón hamburguesa
+      // En tablet horizontal, el Sidebar inicia visible y el botón hamburguesa permite ocultarlo/mostrarlo
       expect(find.text('Exportar datos (.zip)'), findsOneWidget);
-      expect(find.byTooltip('Abrir menú lateral'), findsNothing);
+      expect(find.byTooltip('Ocultar menú lateral'), findsOneWidget);
       expect(find.text('Panel de Módulos'), findsOneWidget);
+      expect(find.text('Mis módulos'), findsOneWidget);
 
-      // Al tocar un módulo en el Sidebar, abre sus archivos en el panel derecho
-      await tester.tap(find.text('Aire Acondicionado').first);
+      // Ocultar Sidebar con el menú hamburguesa estilo web
+      await tester.tap(find.byTooltip('Ocultar menú lateral'));
+      await tester.pumpAndSettle();
+      expect(find.text('Exportar datos (.zip)'), findsNothing);
+      expect(find.byTooltip('Mostrar menú lateral'), findsOneWidget);
+
+      // Volver a mostrar Sidebar con el menú hamburguesa
+      await tester.tap(find.byTooltip('Mostrar menú lateral'));
+      await tester.pumpAndSettle();
+      expect(find.text('Exportar datos (.zip)'), findsOneWidget);
+
+      // Desplegar el dropdown "Mis módulos" y abrir "Guía de Uso"
+      await tester.tap(find.text('Mis módulos'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Guía de Uso').first);
       await tester.pump();
-      await pumpUntilFound(tester, find.text('checklist_mantenimiento.txt'));
+      await pumpUntilFound(tester, find.text('Manual_de_Uso_ApkDoc.pdf'));
+      await tester.pumpAndSettle();
 
-      expect(find.text('checklist_mantenimiento.txt'), findsOneWidget);
+      expect(find.text('Manual_de_Uso_ApkDoc.pdf'), findsOneWidget);
       // El Sidebar sigue visible al lado izquierdo
       expect(find.text('Exportar datos (.zip)'), findsOneWidget);
+
+      // Crear una nueva nota .TXT desde el diálogo (regresión TextEditingController)
+      await tester.tap(find.text('Nota .TXT'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).at(0), 'presiones_gas');
+      await tester.enterText(find.byType(TextField).at(1), 'R410A: 115 PSI');
+      await tester.tap(find.text('Guardar .TXT'));
+      await tester.pump();
+      await pumpUntilFound(tester, find.text('presiones_gas.txt'));
+      await tester.pumpAndSettle();
+      expect(find.text('presiones_gas.txt'), findsOneWidget);
+
+      // Eliminar archivo usando la doble confirmación (Paso 1 -> Paso 2 + Checkbox)
+      await tester.tap(find.byTooltip('Eliminar archivo').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Paso 1 de 2'), findsOneWidget);
+
+      await tester.tap(find.text('Sí, continuar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Paso 2 de 2'), findsOneWidget);
+
+      // Sin marcar la casilla, el botón final no debe eliminar todavía
+      await tester.tap(find.text('Eliminar definitivamente'));
+      await tester.pumpAndSettle();
+      expect(find.text('Paso 2 de 2'), findsOneWidget);
+
+      // Marcando la casilla obligatoria, se habilita y elimina el archivo
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Eliminar definitivamente'));
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 120)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Paso 2 de 2'), findsNothing);
+
+      // Crear un módulo nuevo desde el Sidebar (regresión TextEditingController)
+      await tester.tap(find.text('Crear nuevo módulo'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'Armado de Motor');
+      await tester.tap(find.text('Crear carpeta'));
+      await tester.pump();
+      await pumpUntilFound(tester, find.text('Armado de Motor'));
+      await tester.pumpAndSettle();
+      expect(find.text('Armado de Motor'), findsWidgets);
+
+      // Rotar la Xiaomi Pad 2 a VERTICAL (1600 × 2560 a 2.75 DPR ≈ 581 × 930 dp):
+      // debe seguir dentro del módulo abierto sin perder estado y ocultar el Sidebar fijo.
+      tester.view.physicalSize = const Size(1600, 2560);
+      tester.view.devicePixelRatio = 2.75;
+      await tester.pumpAndSettle();
+      expect(find.text('Guía de Uso'), findsOneWidget);
+      expect(find.text('Exportar datos (.zip)'), findsNothing);
+
+      // Volver a HORIZONTAL (2560 × 1600): el Sidebar fijo reaparece junto al mismo módulo.
+      tester.view.physicalSize = const Size(2560, 1600);
+      tester.view.devicePixelRatio = 2.0;
+      await tester.pumpAndSettle();
+      expect(find.text('Exportar datos (.zip)'), findsOneWidget);
+      expect(find.text('Guía de Uso'), findsWidgets);
     },
   );
 }

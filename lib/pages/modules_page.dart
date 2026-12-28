@@ -6,6 +6,7 @@ import 'package:apk_doc/services/export_service.dart';
 import 'package:apk_doc/services/storage_service.dart';
 import 'package:apk_doc/theme/app_theme.dart';
 import 'package:apk_doc/widgets/app_sidebar.dart';
+import 'package:apk_doc/widgets/double_confirm_delete_dialog.dart';
 import 'package:apk_doc/widgets/export_zip_dialog.dart';
 import 'package:apk_doc/widgets/folder_card.dart';
 import 'package:apk_doc/widgets/responsive_layout.dart';
@@ -40,6 +41,7 @@ class _ModulesPageState extends State<ModulesPage> {
   String _rootPath = '';
   bool _loading = true;
   bool _showSearch = false;
+  bool _isSidebarExpanded = true;
   String _searchQuery = '';
   ModulesViewMode _viewMode = ModulesViewMode.canvas;
 
@@ -98,120 +100,13 @@ class _ModulesPageState extends State<ModulesPage> {
 
   Future<void> _openModuleDialog({DocModule? existingModule}) async {
     final bool isEditing = existingModule != null;
-    final TextEditingController nameController = TextEditingController(
-      text: existingModule?.name ?? '',
-    );
-    String selectedIconKey =
-        existingModule?.iconKey ?? ModuleIcons.available.first.key;
-
     final bool? saved = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: Text(isEditing ? 'Editar módulo' : 'Nuevo módulo'),
-              content: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 460),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TextField(
-                        controller: nameController,
-                        autofocus: true,
-                        textCapitalization: TextCapitalization.sentences,
-                        decoration: const InputDecoration(
-                          labelText: 'Nombre del módulo',
-                          hintText: 'Ej: Armado de motor',
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      const Text(
-                        'Elige un ícono identificativo:',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: ModuleIcons.available.map((option) {
-                          final bool isSelected = option.key == selectedIconKey;
-                          return ChoiceChip(
-                            avatar: Icon(
-                              option.icon,
-                              size: 18,
-                              color: isSelected
-                                  ? Colors.white
-                                  : AppColors.primary,
-                            ),
-                            label: Text(
-                              option.label,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: isSelected
-                                    ? Colors.white
-                                    : AppColors.textPrimary,
-                              ),
-                            ),
-                            selected: isSelected,
-                            selectedColor: AppColors.primary,
-                            checkmarkColor: Colors.white,
-                            showCheckmark: false,
-                            onSelected: (_) {
-                              setDialogState(() {
-                                selectedIconKey = option.key;
-                              });
-                            },
-                          );
-                        }).toList(),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(false),
-                  child: const Text('Cancelar'),
-                ),
-                FilledButton(
-                  onPressed: () async {
-                    final String cleanName = nameController.text.trim();
-                    if (cleanName.isEmpty) return;
-
-                    if (isEditing) {
-                      await widget.storageService.updateModuleMetadata(
-                        existingModule,
-                        newName: cleanName,
-                        newIconKey: selectedIconKey,
-                      );
-                    } else {
-                      await widget.storageService.createModule(
-                        name: cleanName,
-                        iconKey: selectedIconKey,
-                      );
-                    }
-
-                    if (dialogContext.mounted) {
-                      Navigator.of(dialogContext).pop(true);
-                    }
-                  },
-                  child: Text(isEditing ? 'Guardar' : 'Crear carpeta'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (_) => _ModuleFormDialog(
+        storageService: widget.storageService,
+        existingModule: existingModule,
+      ),
     );
-
-    nameController.dispose();
 
     if (saved == true) {
       await _loadData(showSpinner: false);
@@ -229,55 +124,31 @@ class _ModulesPageState extends State<ModulesPage> {
   }
 
   Future<void> _confirmDeleteModule(DocModule module) async {
-    final bool? confirmed = await showDialog<bool>(
+    final bool confirmed = await showDoubleConfirmDeleteDialog(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Eliminar módulo'),
-        content: Text(
-          'Se eliminará la carpeta "${module.name}" junto con sus '
-          '${module.fileCount} documentos en disco. ¿Deseas continuar?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFFC94A4A),
-            ),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Eliminar'),
-          ),
-        ],
-      ),
+      title: 'Eliminar módulo completo',
+      itemName: '${module.name} (${module.fileCount} archivos)',
+      stepOneDescription:
+          'Se eliminará la carpeta "/${module.folderName}" y todos los documentos que contiene en el dispositivo.',
+      stepTwoCheckboxLabel:
+          'Confirmo que deseo borrar el módulo "${module.name}" y todos sus archivos',
     );
 
-    if (confirmed == true) {
+    if (confirmed) {
       await widget.storageService.deleteModule(module);
       if (_selectedModule?.folderName == module.folderName) {
         _selectedModule = null;
       }
       await _loadData(showSpinner: false);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Módulo eliminado: ${module.name}')),
+      );
     }
   }
 
   Future<void> _openModule(DocModule module, {required bool isDocked}) async {
-    if (isDocked) {
-      setState(() => _selectedModule = module);
-      return;
-    }
-
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ModuleDetailPage(
-          module: module,
-          storageService: widget.storageService,
-          exportService: widget.exportService,
-        ),
-      ),
-    );
-    await _loadData(showSpinner: false);
+    setState(() => _selectedModule = module);
   }
 
   Future<void> _openExportZipDialog({DocModule? preselectedModule}) async {
@@ -287,6 +158,38 @@ class _ModulesPageState extends State<ModulesPage> {
       modules: _modules,
       preselectedModule: preselectedModule,
     );
+  }
+
+  Future<void> _openImportZipDialog() async {
+    final ImportBackupResult? result = await showImportZipDialog(
+      context: context,
+      exportService: widget.exportService,
+    );
+    if (result == null) return;
+
+    await _loadData(showSpinner: false);
+    if (!mounted) return;
+    final String modulesList = result.restoredModuleNames.join(', ');
+    final String skippedInfo = result.skippedFilesCount > 0
+        ? ' (${result.skippedFilesCount} ya existían)'
+        : '';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Restaurado: $modulesList • ${result.restoredFilesCount} archivos$skippedInfo',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openExportHistory() async {
+    final bool? restored = await showExportHistorySheet(
+      context: context,
+      exportService: widget.exportService,
+    );
+    if (restored == true) {
+      await _loadData(showSpinner: false);
+    }
   }
 
   Future<void> _showStorageInfoDialog() async {
@@ -337,6 +240,21 @@ class _ModulesPageState extends State<ModulesPage> {
           ),
         ),
         actions: [
+          TextButton.icon(
+            onPressed: () async {
+              Navigator.of(dialogContext).pop();
+              await widget.storageService.installDefaultGuideModule();
+              await _loadData(showSpinner: false);
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Módulo "Guía de Uso" (PDF) disponible'),
+                ),
+              );
+            },
+            icon: const Icon(Icons.menu_book_rounded, size: 18),
+            label: const Text('Restaurar Guía PDF'),
+          ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: const Text('Entendido'),
@@ -350,56 +268,85 @@ class _ModulesPageState extends State<ModulesPage> {
     return AppSidebar(
       isDocked: isDocked,
       modules: _modules,
-      activeModuleFolder: isDocked ? _selectedModule?.folderName : null,
+      activeModuleFolder: _selectedModule?.folderName,
       totalFilesCount: _totalFilesCount,
       storageRootPath: _rootPath,
-      onSelectHome: () {
-        if (isDocked) {
-          setState(() => _selectedModule = null);
-        }
-      },
+      onSelectHome: () => setState(() => _selectedModule = null),
       onSelectModule: (module) => _openModule(module, isDocked: isDocked),
       onCreateModule: () => _openModuleDialog(),
       onExportZip: () => _openExportZipDialog(),
-      onViewExportHistory: () => showExportHistorySheet(
-        context: context,
-        exportService: widget.exportService,
-      ),
+      onImportZip: _openImportZipDialog,
+      onViewExportHistory: _openExportHistory,
       onShowStorageInfo: _showStorageInfoDialog,
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final bool isDocked = ResponsiveLayout.useDockedSidebar(
-          constraints.maxWidth,
-        );
+    return PopScope(
+      canPop: _selectedModule == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectedModule != null) {
+          setState(() => _selectedModule = null);
+        }
+      },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final bool isDocked = ResponsiveLayout.useDockedSidebar(
+            constraints.maxWidth,
+          );
+          final bool showDockedSidebar = isDocked && _isSidebarExpanded;
 
-        // En tablets anchas (Xiaomi Pad 2 11" horizontal): Sidebar fijo + espacio de trabajo derecho.
-        if (isDocked) {
+          final Widget activeContent = _selectedModule != null
+              ? ModuleDetailPage(
+                  key: ValueKey(_selectedModule!.folderName),
+                  module: _selectedModule!,
+                  storageService: widget.storageService,
+                  exportService: widget.exportService,
+                  onBackToModules: () => setState(() => _selectedModule = null),
+                  onToggleSidebar: isDocked
+                      ? () => setState(
+                          () => _isSidebarExpanded = !_isSidebarExpanded,
+                        )
+                      : () => _scaffoldKey.currentState?.openDrawer(),
+                  isSidebarOpen: showDockedSidebar,
+                  onDocumentsChanged: () => _loadData(showSpinner: false),
+                )
+              : _buildDashboardPane(
+                  isDocked: isDocked,
+                  isSidebarOpen: showDockedSidebar,
+                  availableWidth: showDockedSidebar
+                      ? constraints.maxWidth - 280
+                      : constraints.maxWidth,
+                );
+
+          // Un único Scaffold + Row con clave estable en el área de trabajo:
+          // - En tablet horizontal: el Sidebar se oculta/muestra con animación suave (estilo web).
+          // - Al rotar entre horizontal y vertical, se conserva el módulo abierto sin recargar.
           return Scaffold(
             key: _scaffoldKey,
+            drawer: isDocked ? null : _buildSidebar(isDocked: false),
             body: Row(
               children: [
-                _buildSidebar(isDocked: true),
+                if (isDocked)
+                  ClipRect(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      width: showDockedSidebar ? 280 : 0,
+                      child: OverflowBox(
+                        minWidth: 280,
+                        maxWidth: 280,
+                        alignment: Alignment.centerLeft,
+                        child: showDockedSidebar
+                            ? _buildSidebar(isDocked: true)
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
+                  ),
                 Expanded(
-                  child: _selectedModule != null
-                      ? ModuleDetailPage(
-                          key: ValueKey(_selectedModule!.folderName),
-                          module: _selectedModule!,
-                          storageService: widget.storageService,
-                          exportService: widget.exportService,
-                          onBackToModules: () =>
-                              setState(() => _selectedModule = null),
-                          onDocumentsChanged: () =>
-                              _loadData(showSpinner: false),
-                        )
-                      : _buildDashboardPane(
-                          isDocked: true,
-                          availableWidth: constraints.maxWidth - 280,
-                        ),
+                  key: const ValueKey('main_workspace_pane'),
+                  child: activeContent,
                 ),
               ],
             ),
@@ -411,28 +358,14 @@ class _ModulesPageState extends State<ModulesPage> {
                   )
                 : null,
           );
-        }
-
-        // En teléfonos y tablets en vertical: Drawer deslizable + pantalla completa.
-        return Scaffold(
-          key: _scaffoldKey,
-          drawer: _buildSidebar(isDocked: false),
-          body: _buildDashboardPane(
-            isDocked: false,
-            availableWidth: constraints.maxWidth,
-          ),
-          floatingActionButton: FloatingActionButton.extended(
-            onPressed: () => _openModuleDialog(),
-            icon: const Icon(Icons.create_new_folder_rounded),
-            label: const Text('Nuevo módulo'),
-          ),
-        );
-      },
+        },
+      ),
     );
   }
 
   Widget _buildDashboardPane({
     required bool isDocked,
+    required bool isSidebarOpen,
     required double availableWidth,
   }) {
     final List<DocModule> modules = _filteredModules;
@@ -446,37 +379,48 @@ class _ModulesPageState extends State<ModulesPage> {
     );
 
     return SafeArea(
-      left: !isDocked,
+      left: !isSidebarOpen,
       child: RefreshIndicator(
         onRefresh: () => _loadData(showSpinner: false),
         child: CustomScrollView(
           slivers: [
-            // Barra superior limpia estilo Drop Manager
+            // Barra superior limpia con botón menú hamburguesa estilo web
             SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 12),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    if (!isDocked) ...[
-                      Container(
-                        decoration: BoxDecoration(
-                          color: AppColors.cardWhite,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.surfaceSoft),
-                        ),
-                        child: IconButton(
-                          tooltip: 'Abrir menú lateral',
-                          icon: const Icon(
-                            Icons.menu_rounded,
-                            color: AppColors.primary,
-                          ),
-                          onPressed: () =>
-                              _scaffoldKey.currentState?.openDrawer(),
-                        ),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: AppColors.cardWhite,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.surfaceSoft),
                       ),
-                      const SizedBox(width: 14),
-                    ],
+                      child: IconButton(
+                        tooltip: isDocked
+                            ? (isSidebarOpen
+                                  ? 'Ocultar menú lateral'
+                                  : 'Mostrar menú lateral')
+                            : 'Abrir menú lateral',
+                        icon: Icon(
+                          isDocked && isSidebarOpen
+                              ? Icons.menu_open_rounded
+                              : Icons.menu_rounded,
+                          color: AppColors.primary,
+                        ),
+                        onPressed: () {
+                          if (isDocked) {
+                            setState(
+                              () => _isSidebarExpanded = !_isSidebarExpanded,
+                            );
+                          } else {
+                            _scaffoldKey.currentState?.openDrawer();
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 14),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -584,42 +528,10 @@ class _ModulesPageState extends State<ModulesPage> {
                 child: _buildEmptyModules(),
               )
             else ...[
-              // Carrusel horizontal de carpetas recientes (estilo Drop Manager)
-              if (_searchQuery.isEmpty)
-                SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: isTablet ? 190 : 174,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 12),
-                      itemCount: modules.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 14),
-                      itemBuilder: (context, index) {
-                        final DocModule module = modules[index];
-                        return SizedBox(
-                          width: isTablet ? 212 : 176,
-                          child: FolderCard(
-                            module: module,
-                            isHighlighted: index == 0,
-                            onTap: () =>
-                                _openModule(module, isDocked: isDocked),
-                            onExportZip: () => _openExportZipDialog(
-                              preselectedModule: module,
-                            ),
-                            onEdit: () =>
-                                _openModuleDialog(existingModule: module),
-                            onDelete: () => _confirmDeleteModule(module),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-
-              // Encabezado "Módulos" + Toggle Lista / Canvas
+              // Encabezado "Módulos" + Toggle Lista / Canvas (una sola vista unificada, sin duplicados)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 12),
+                  padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 14),
                   child: Row(
                     children: [
                       Expanded(
@@ -635,7 +547,7 @@ class _ModulesPageState extends State<ModulesPage> {
                               ),
                             ),
                             Text(
-                              '${modules.length} carpetas  •  $_totalFilesCount documentos',
+                              '${modules.length} ${modules.length == 1 ? 'carpeta' : 'carpetas'}  •  $_totalFilesCount ${_totalFilesCount == 1 ? 'documento' : 'documentos'}',
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: AppColors.textSecondary,
@@ -813,6 +725,254 @@ class _ModulesPageState extends State<ModulesPage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ModuleFormDialog extends StatefulWidget {
+  final StorageService storageService;
+  final DocModule? existingModule;
+
+  const _ModuleFormDialog({
+    required this.storageService,
+    this.existingModule,
+  });
+
+  @override
+  State<_ModuleFormDialog> createState() => _ModuleFormDialogState();
+}
+
+class _ModuleFormDialogState extends State<_ModuleFormDialog> {
+  late final TextEditingController _nameController;
+  late String _selectedIconKey;
+  String _selectedCategory = ModuleIcons.categories.first;
+  bool _saving = false;
+  String? _errorText;
+
+  bool get _isEditing => widget.existingModule != null;
+
+  List<ModuleIconOption> get _visibleIcons {
+    if (_selectedCategory == 'Todos') return ModuleIcons.available;
+    return ModuleIcons.available
+        .where((opt) => opt.category == _selectedCategory)
+        .toList();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(
+      text: widget.existingModule?.name ?? '',
+    );
+    _selectedIconKey =
+        widget.existingModule?.iconKey ?? ModuleIcons.available.first.key;
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_saving) return;
+    final String cleanName = _nameController.text.trim();
+    if (cleanName.isEmpty) {
+      setState(() => _errorText = 'Escribe un nombre para el módulo');
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _errorText = null;
+    });
+
+    try {
+      if (_isEditing) {
+        await widget.storageService.updateModuleMetadata(
+          widget.existingModule!,
+          newName: cleanName,
+          newIconKey: _selectedIconKey,
+        );
+      } else {
+        await widget.storageService.createModule(
+          name: cleanName,
+          iconKey: _selectedIconKey,
+        );
+      }
+      if (mounted) {
+        Navigator.of(context).pop(true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _errorText = 'No se pudo guardar: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<ModuleIconOption> visibleIcons = _visibleIcons;
+
+    return AlertDialog(
+      title: Text(_isEditing ? 'Editar módulo' : 'Nuevo módulo'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 500),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            // Padding superior para evitar que el label flotante del TextField se recorte.
+            padding: const EdgeInsets.only(top: 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: _nameController,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.sentences,
+                  onChanged: (_) {
+                    if (_errorText != null) {
+                      setState(() => _errorText = null);
+                    }
+                  },
+                  decoration: InputDecoration(
+                    labelText: 'Nombre del módulo',
+                    hintText: 'Ej: Armado de motor',
+                    floatingLabelBehavior: FloatingLabelBehavior.auto,
+                    errorText: _errorText,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Elige un ícono identificativo:',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${ModuleIcons.available.length} disponibles',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                // Filtro rápido por categoría de íconos
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: ModuleIcons.categories.map((category) {
+                      final bool active = category == _selectedCategory;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: InkWell(
+                          onTap: () =>
+                              setState(() => _selectedCategory = category),
+                          borderRadius: BorderRadius.circular(16),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: active
+                                  ? AppColors.primary
+                                  : AppColors.cardWhite,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: active
+                                    ? AppColors.primary
+                                    : AppColors.surfaceSoft,
+                              ),
+                            ),
+                            child: Text(
+                              category,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: active
+                                    ? Colors.white
+                                    : AppColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 210),
+                  child: SingleChildScrollView(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: visibleIcons.map((option) {
+                        final bool isSelected = option.key == _selectedIconKey;
+                        return ChoiceChip(
+                          avatar: Icon(
+                            option.icon,
+                            size: 18,
+                            color: isSelected
+                                ? Colors.white
+                                : AppColors.primary,
+                          ),
+                          label: Text(
+                            option.label,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isSelected
+                                  ? Colors.white
+                                  : AppColors.textPrimary,
+                            ),
+                          ),
+                          selected: isSelected,
+                          selectedColor: AppColors.primary,
+                          checkmarkColor: Colors.white,
+                          showCheckmark: false,
+                          onSelected: (_) {
+                            setState(() {
+                              _selectedIconKey = option.key;
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _submit,
+          child: Text(
+            _saving
+                ? 'Guardando...'
+                : _isEditing
+                ? 'Guardar'
+                : 'Crear carpeta',
+          ),
+        ),
+      ],
     );
   }
 }

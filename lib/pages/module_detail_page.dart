@@ -7,6 +7,7 @@ import 'package:apk_doc/pages/txt_viewer_page.dart';
 import 'package:apk_doc/services/export_service.dart';
 import 'package:apk_doc/services/storage_service.dart';
 import 'package:apk_doc/theme/app_theme.dart';
+import 'package:apk_doc/widgets/double_confirm_delete_dialog.dart';
 import 'package:apk_doc/widgets/export_zip_dialog.dart';
 import 'package:apk_doc/widgets/responsive_layout.dart';
 import 'package:file_picker/file_picker.dart';
@@ -29,6 +30,10 @@ class ModuleDetailPage extends StatefulWidget {
   /// Si se proporciona (modo tablet con Sidebar fijo), se usa en lugar de `Navigator.pop`.
   final VoidCallback? onBackToModules;
 
+  /// Botón tipo menú hamburguesa para ocultar/mostrar el Sidebar en modo tablet/web.
+  final VoidCallback? onToggleSidebar;
+  final bool isSidebarOpen;
+
   /// Notifica al padre cuando cambia el número de archivos (importar, crear o eliminar).
   final VoidCallback? onDocumentsChanged;
 
@@ -38,6 +43,8 @@ class ModuleDetailPage extends StatefulWidget {
     required this.storageService,
     required this.exportService,
     this.onBackToModules,
+    this.onToggleSidebar,
+    this.isSidebarOpen = true,
     this.onDocumentsChanged,
   });
 
@@ -158,82 +165,20 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
   }
 
   Future<void> _openCreateTxtDialog() async {
-    final TextEditingController titleController = TextEditingController();
-    final TextEditingController bodyController = TextEditingController();
-
     final bool? created = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.note_add_rounded, color: AppColors.primary),
-              SizedBox(width: 10),
-              Expanded(child: Text('Nueva nota .TXT')),
-            ],
-          ),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: SizedBox(
-              width: double.maxFinite,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: titleController,
-                      decoration: const InputDecoration(
-                        labelText: 'Nombre del archivo',
-                        hintText: 'Ej: codigos_error_inverter',
-                        suffixText: '.txt',
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: bodyController,
-                      maxLines: 6,
-                      decoration: const InputDecoration(
-                        labelText: 'Contenido de la guía / nota',
-                        alignLabelWithHint: true,
-                        hintText: 'Escribe procedimientos, voltajes o pasos...',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final String title = titleController.text.trim();
-                if (title.isEmpty) return;
-                await widget.storageService.createOrUpdateTextDocument(
-                  module: _module,
-                  fileName: title,
-                  content: bodyController.text,
-                  overwrite: false,
-                );
-                if (dialogContext.mounted) {
-                  Navigator.of(dialogContext).pop(true);
-                }
-              },
-              child: const Text('Guardar .TXT'),
-            ),
-          ],
-        );
-      },
+      builder: (_) => _CreateTxtNoteDialog(
+        module: _module,
+        storageService: widget.storageService,
+      ),
     );
-
-    titleController.dispose();
-    bodyController.dispose();
 
     if (created == true) {
       await _loadDocuments(notifyParent: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nota .TXT creada correctamente')),
+      );
     }
   }
 
@@ -302,11 +247,17 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
 
   Future<void> _openDocument(DocumentFile doc) async {
     if (doc.isPdf) {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => PdfViewerPage(document: doc),
+      final bool? changed = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => PdfViewerPage(
+            document: doc,
+            storageService: widget.storageService,
+          ),
         ),
       );
+      if (changed == true) {
+        await _loadDocuments(notifyParent: true);
+      }
       return;
     }
 
@@ -341,32 +292,23 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
   }
 
   Future<void> _confirmDeleteDocument(DocumentFile doc) async {
-    final bool? confirmed = await showDialog<bool>(
+    final bool confirmed = await showDoubleConfirmDeleteDialog(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Eliminar documento'),
-        content: Text(
-          '¿Deseas eliminar "${doc.name}" de la carpeta del módulo? Esta acción no se puede deshacer.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFFC94A4A),
-            ),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Eliminar'),
-          ),
-        ],
-      ),
+      title: 'Eliminar archivo',
+      itemName: doc.name,
+      stepOneDescription:
+          '¿Seguro que deseas eliminar este archivo (${doc.formattedSize}) del módulo "${_module.name}"?',
+      stepTwoCheckboxLabel:
+          'Confirmo que deseo eliminar permanentemente "${doc.name}"',
     );
 
-    if (confirmed == true) {
+    if (confirmed) {
       await widget.storageService.deleteDocument(doc);
       await _loadDocuments(notifyParent: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Archivo eliminado: ${doc.name}')),
+      );
     }
   }
 
@@ -399,11 +341,35 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
 
         return Scaffold(
           appBar: AppBar(
-            leading: IconButton(
-              tooltip: 'Volver a módulos',
-              icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: _handleBack,
-            ),
+            leadingWidth: widget.onToggleSidebar != null ? 104 : 56,
+            leading: widget.onToggleSidebar != null
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(width: 6),
+                      IconButton(
+                        tooltip: widget.isSidebarOpen
+                            ? 'Ocultar menú lateral'
+                            : 'Mostrar menú lateral',
+                        icon: Icon(
+                          widget.isSidebarOpen
+                              ? Icons.menu_open_rounded
+                              : Icons.menu_rounded,
+                        ),
+                        onPressed: widget.onToggleSidebar,
+                      ),
+                      IconButton(
+                        tooltip: 'Volver a módulos',
+                        icon: const Icon(Icons.arrow_back_rounded),
+                        onPressed: _handleBack,
+                      ),
+                    ],
+                  )
+                : IconButton(
+                    tooltip: 'Volver a módulos',
+                    icon: const Icon(Icons.arrow_back_rounded),
+                    onPressed: _handleBack,
+                  ),
             actions: [
               IconButton(
                 tooltip: 'Buscar archivo',
@@ -784,6 +750,15 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                     ],
                   ),
                 ),
+                IconButton(
+                  tooltip: 'Eliminar archivo',
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: Color(0xFFC94A4A),
+                    size: 21,
+                  ),
+                  onPressed: () => _confirmDeleteDocument(doc),
+                ),
                 _buildDocPopupMenu(doc),
               ],
             ),
@@ -899,6 +874,20 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                             ],
                           ),
                         ),
+                        IconButton(
+                          tooltip: 'Eliminar archivo',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 30,
+                            minHeight: 30,
+                          ),
+                          icon: const Icon(
+                            Icons.delete_outline_rounded,
+                            size: 19,
+                            color: Color(0xFFC94A4A),
+                          ),
+                          onPressed: () => _confirmDeleteDocument(doc),
+                        ),
                         SizedBox(
                           width: 28,
                           height: 28,
@@ -987,6 +976,127 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
       'Dic',
     ];
     return '${date.day} ${months[date.month - 1]}';
+  }
+}
+
+class _CreateTxtNoteDialog extends StatefulWidget {
+  final DocModule module;
+  final StorageService storageService;
+
+  const _CreateTxtNoteDialog({
+    required this.module,
+    required this.storageService,
+  });
+
+  @override
+  State<_CreateTxtNoteDialog> createState() => _CreateTxtNoteDialogState();
+}
+
+class _CreateTxtNoteDialogState extends State<_CreateTxtNoteDialog> {
+  final TextEditingController _titleController = TextEditingController();
+  final TextEditingController _bodyController = TextEditingController();
+  bool _saving = false;
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _bodyController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final String title = _titleController.text.trim();
+    if (title.isEmpty) {
+      setState(() => _errorText = 'Escribe un nombre para el archivo');
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _errorText = null;
+    });
+
+    try {
+      await widget.storageService.createOrUpdateTextDocument(
+        module: widget.module,
+        fileName: title,
+        content: _bodyController.text,
+        overwrite: false,
+      );
+      if (mounted) {
+        Navigator.of(context).pop(true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _errorText = 'Error al guardar: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.note_add_rounded, color: AppColors.primary),
+          SizedBox(width: 10),
+          Expanded(child: Text('Nueva nota .TXT')),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(top: 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: _titleController,
+                  autofocus: true,
+                  onChanged: (_) {
+                    if (_errorText != null) {
+                      setState(() => _errorText = null);
+                    }
+                  },
+                  decoration: InputDecoration(
+                    labelText: 'Nombre del archivo',
+                    hintText: 'Ej: codigos_error_inverter',
+                    suffixText: '.txt',
+                    errorText: _errorText,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _bodyController,
+                  maxLines: 6,
+                  decoration: const InputDecoration(
+                    labelText: 'Contenido de la guía / nota',
+                    alignLabelWithHint: true,
+                    hintText: 'Escribe procedimientos, voltajes o pasos...',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? 'Guardando...' : 'Guardar .TXT'),
+        ),
+      ],
+    );
   }
 }
 

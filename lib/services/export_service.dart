@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -33,6 +34,21 @@ class ExportResult {
     final double mb = kb / 1024;
     return '${mb.toStringAsFixed(2)} MB';
   }
+}
+
+/// Resultado de restaurar/importar un archivo `.zip` de respaldo.
+class ImportBackupResult {
+  final List<String> restoredModuleNames;
+  final int restoredFilesCount;
+  final int skippedFilesCount;
+
+  const ImportBackupResult({
+    required this.restoredModuleNames,
+    required this.restoredFilesCount,
+    required this.skippedFilesCount,
+  });
+
+  int get restoredModulesCount => restoredModuleNames.length;
 }
 
 /// Servicio encargado de comprimir módulos completos (PDFs, TXTs y metadatos)
@@ -139,6 +155,189 @@ class ExportService {
         text: 'Respaldo documental en formato ZIP generado desde ApkDoc.',
       ),
     );
+  }
+
+  /// Restaura uno o varios módulos desde un archivo `.zip` ya guardado en disco.
+  Future<ImportBackupResult> importZipBackupFromFile(String zipFilePath) async {
+    final File file = File(zipFilePath);
+    if (!await file.exists()) {
+      throw const FileSystemException('El archivo .zip no existe.');
+    }
+    final Uint8List bytes = await file.readAsBytes();
+    return importZipBackupBytes(
+      zipBytes: bytes,
+      zipFileName: p.basename(zipFilePath),
+    );
+  }
+
+  /// Decodifica un respaldo `.zip` y restaura sus carpetas de módulo (`module.json`,
+  /// `.pdf` y `.txt`) dentro de `ApkDoc/modulos/` sin sobrescribir archivos existentes.
+  Future<ImportBackupResult> importZipBackupBytes({
+    required Uint8List zipBytes,
+    required String zipFileName,
+  }) async {
+    final Archive archive;
+    try {
+      archive = ZipDecoder().decodeBytes(zipBytes);
+    } catch (_) {
+      throw const FormatException(
+        'El archivo seleccionado no es un .zip válido o está dañado.',
+      );
+    }
+
+    final Directory modulesDir = await storageService.getModulesDirectory();
+    final String fallbackFolder = _sanitizeFolderSlug(
+      p.basenameWithoutExtension(zipFileName),
+    );
+
+    final Map<String, String> restoredDisplayNames = <String, String>{};
+    int restoredFiles = 0;
+    int skippedFiles = 0;
+
+    for (final ArchiveFile entry in archive.files) {
+      if (!entry.isFile) continue;
+
+      final String normalized = entry.name.replaceAll('\\', '/').trim();
+      if (normalized.isEmpty ||
+          normalized.startsWith('/') ||
+          normalized.startsWith('__MACOSX/')) {
+        continue;
+      }
+
+      final List<String> segments = normalized
+          .split('/')
+          .where((s) => s.isNotEmpty)
+          .toList();
+      if (segments.isEmpty || segments.contains('..')) continue;
+
+      final String rawFileName = segments.last;
+      if (rawFileName.startsWith('.')) continue;
+
+      final String lowerName = rawFileName.toLowerCase();
+      final bool isMeta = lowerName == StorageService.metadataFileName;
+      final String ext = p
+          .extension(lowerName)
+          .replaceFirst('.', '')
+          .toLowerCase();
+      final bool isSupportedDoc = StorageService.supportedExtensions.contains(
+        ext,
+      );
+
+      if (!isMeta && !isSupportedDoc) continue;
+
+      final String folderSlug = segments.length >= 2
+          ? _sanitizeFolderSlug(segments.first)
+          : fallbackFolder;
+
+      final Directory targetModuleDir = Directory(
+        p.join(modulesDir.path, folderSlug),
+      );
+      if (!await targetModuleDir.exists()) {
+        await targetModuleDir.create(recursive: true);
+      }
+
+      final List<int> data = entry.content as List<int>;
+      final File targetFile = File(p.join(targetModuleDir.path, rawFileName));
+
+      if (isMeta) {
+        if (!await targetFile.exists()) {
+          await targetFile.writeAsBytes(data, flush: true);
+        }
+        final String? parsedName = _extractModuleNameFromMetaBytes(data);
+        restoredDisplayNames[folderSlug] =
+            parsedName ?? _humanizeSlug(folderSlug);
+      } else {
+        restoredDisplayNames.putIfAbsent(
+          folderSlug,
+          () => _humanizeSlug(folderSlug),
+        );
+        if (await targetFile.exists()) {
+          skippedFiles++;
+        } else {
+          await targetFile.writeAsBytes(data, flush: true);
+          restoredFiles++;
+        }
+      }
+    }
+
+    if (restoredDisplayNames.isEmpty) {
+      throw const FormatException(
+        'El archivo .zip no contiene módulos ni documentos .pdf / .txt válidos.',
+      );
+    }
+
+    // Aseguramos que cada carpeta restaurada tenga un module.json válido.
+    for (final MapEntry<String, String> item in restoredDisplayNames.entries) {
+      final File metaFile = File(
+        p.join(modulesDir.path, item.key, StorageService.metadataFileName),
+      );
+      if (!await metaFile.exists()) {
+        const JsonEncoder encoder = JsonEncoder.withIndent('  ');
+        await metaFile.writeAsString(
+          encoder.convert({
+            'name': item.value,
+            'iconKey': 'folder',
+            'updatedAt': DateTime.now().toIso8601String(),
+          }),
+          flush: true,
+        );
+      }
+    }
+
+    return ImportBackupResult(
+      restoredModuleNames: restoredDisplayNames.values.toList(),
+      restoredFilesCount: restoredFiles,
+      skippedFilesCount: skippedFiles,
+    );
+  }
+
+  String? _extractModuleNameFromMetaBytes(List<int> bytes) {
+    try {
+      final dynamic decoded = jsonDecode(
+        utf8.decode(bytes, allowMalformed: true),
+      );
+      if (decoded is Map<String, dynamic>) {
+        final String? name = decoded['name'] as String?;
+        if (name != null && name.trim().isNotEmpty) {
+          return name.trim();
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  String _sanitizeFolderSlug(String raw) {
+    const Map<String, String> replacements = {
+      'á': 'a',
+      'é': 'e',
+      'í': 'i',
+      'ó': 'o',
+      'ú': 'u',
+      'ü': 'u',
+      'ñ': 'n',
+    };
+    final StringBuffer buffer = StringBuffer();
+    for (final String ch in raw.toLowerCase().split('')) {
+      buffer.write(replacements[ch] ?? ch);
+    }
+    final String cleaned = buffer
+        .toString()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    return cleaned.isEmpty ? 'modulo_restaurado' : cleaned;
+  }
+
+  String _humanizeSlug(String slug) {
+    final List<String> parts = slug
+        .replaceAll('_', ' ')
+        .replaceAll('-', ' ')
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return slug;
+    return parts
+        .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
+        .join(' ');
   }
 
   Future<int> _addDirectoryToArchive({

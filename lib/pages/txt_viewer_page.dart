@@ -2,6 +2,7 @@ import 'package:apk_doc/models/document_file_model.dart';
 import 'package:apk_doc/models/module_model.dart';
 import 'package:apk_doc/services/storage_service.dart';
 import 'package:apk_doc/theme/app_theme.dart';
+import 'package:apk_doc/widgets/double_confirm_delete_dialog.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -91,6 +92,23 @@ class _TxtViewerPageState extends State<TxtViewerPage> {
     );
   }
 
+  Future<void> _deleteTxt() async {
+    final bool confirmed = await showDoubleConfirmDeleteDialog(
+      context: context,
+      title: 'Eliminar nota .TXT',
+      itemName: widget.document.name,
+      stepOneDescription:
+          '¿Seguro que deseas eliminar esta nota de texto (${widget.document.formattedSize})?',
+      stepTwoCheckboxLabel:
+          'Confirmo que deseo eliminar permanentemente "${widget.document.name}"',
+    );
+    if (!confirmed) return;
+
+    await widget.storageService.deleteDocument(widget.document);
+    if (!mounted) return;
+    Navigator.of(context).pop(true);
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
@@ -156,6 +174,14 @@ class _TxtViewerPageState extends State<TxtViewerPage> {
                 tooltip: 'Compartir TXT',
                 icon: const Icon(Icons.share_rounded),
                 onPressed: _shareTxt,
+              ),
+              IconButton(
+                tooltip: 'Eliminar TXT',
+                icon: const Icon(
+                  Icons.delete_outline_rounded,
+                  color: Color(0xFFC94A4A),
+                ),
+                onPressed: _deleteTxt,
               ),
             ] else ...[
               TextButton(

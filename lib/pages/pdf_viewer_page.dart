@@ -1,5 +1,7 @@
 import 'package:apk_doc/models/document_file_model.dart';
+import 'package:apk_doc/services/storage_service.dart';
 import 'package:apk_doc/theme/app_theme.dart';
+import 'package:apk_doc/widgets/double_confirm_delete_dialog.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:share_plus/share_plus.dart';
@@ -8,8 +10,13 @@ import 'package:share_plus/share_plus.dart';
 /// Permite hacer zoom, navegar entre páginas y compartir el documento.
 class PdfViewerPage extends StatefulWidget {
   final DocumentFile document;
+  final StorageService? storageService;
 
-  const PdfViewerPage({super.key, required this.document});
+  const PdfViewerPage({
+    super.key,
+    required this.document,
+    this.storageService,
+  });
 
   @override
   State<PdfViewerPage> createState() => _PdfViewerPageState();
@@ -37,6 +44,25 @@ class _PdfViewerPageState extends State<PdfViewerPage> {
         subject: widget.document.name,
       ),
     );
+  }
+
+  Future<void> _deletePdf() async {
+    final StorageService? storage = widget.storageService;
+    if (storage == null) return;
+    final bool confirmed = await showDoubleConfirmDeleteDialog(
+      context: context,
+      title: 'Eliminar archivo PDF',
+      itemName: widget.document.name,
+      stepOneDescription:
+          '¿Seguro que deseas eliminar este documento PDF (${widget.document.formattedSize})?',
+      stepTwoCheckboxLabel:
+          'Confirmo que deseo eliminar permanentemente "${widget.document.name}"',
+    );
+    if (!confirmed) return;
+
+    await storage.deleteDocument(widget.document);
+    if (!mounted) return;
+    Navigator.of(context).pop(true);
   }
 
   @override
@@ -84,6 +110,15 @@ class _PdfViewerPageState extends State<PdfViewerPage> {
             icon: const Icon(Icons.share_rounded),
             onPressed: _sharePdf,
           ),
+          if (widget.storageService != null)
+            IconButton(
+              tooltip: 'Eliminar PDF',
+              icon: const Icon(
+                Icons.delete_outline_rounded,
+                color: Color(0xFFC94A4A),
+              ),
+              onPressed: _deletePdf,
+            ),
         ],
       ),
       body: PdfViewer.file(
