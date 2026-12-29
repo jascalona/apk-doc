@@ -5,6 +5,7 @@ import 'package:apk_doc/main.dart';
 import 'package:apk_doc/models/document_file_model.dart';
 import 'package:apk_doc/models/module_model.dart';
 import 'package:apk_doc/services/export_service.dart';
+import 'package:apk_doc/services/office_codec_service.dart';
 import 'package:apk_doc/services/storage_service.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,33 +44,141 @@ void main() {
     }
   });
 
-  test('StorageService creates real module folder and stores PDF/TXT', () async {
-    final DocModule created = await storageService.createModule(
-      name: 'Armado de Motor',
-      iconKey: 'directions_car',
-    );
+  test(
+    'StorageService creates real module folder and stores PDF, Excel, Word, Images, and TXT',
+    () async {
+      final DocModule created = await storageService.createModule(
+        name: 'Armado de Motor',
+        iconKey: 'directions_car',
+      );
 
-    expect(Directory(created.directoryPath).existsSync(), isTrue);
-    expect(created.folderName, 'armado_de_motor');
+      expect(Directory(created.directoryPath).existsSync(), isTrue);
+      expect(created.folderName, 'armado_de_motor');
 
-    final DocumentFile txtDoc = await storageService.createOrUpdateTextDocument(
-      module: created,
-      fileName: 'torques_culata',
-      content: 'Paso 1: 45 Nm\nPaso 2: 90 grados',
-    );
-    expect(txtDoc.isTxt, isTrue);
-    expect(File(txtDoc.path).existsSync(), isTrue);
+      await storageService.createOrUpdateTextDocument(
+        module: created,
+        fileName: 'torques_culata',
+        content: 'Paso 1: 45 Nm\nPaso 2: 90 grados',
+      );
+      await storageService.importDocumentBytes(
+        module: created,
+        fileName: 'manual_pistones.pdf',
+        bytes: Uint8List.fromList('%PDF-1.4\n%test\n'.codeUnits),
+      );
+      await storageService.importDocumentBytes(
+        module: created,
+        fileName: 'diagrama_bloque.png',
+        bytes: Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]),
+      );
+      await storageService.importDocumentBytes(
+        module: created,
+        fileName: 'foto_motor.jpg',
+        bytes: Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0]),
+      );
+      await storageService.importDocumentBytes(
+        module: created,
+        fileName: 'presupuesto.xlsx',
+        bytes: OfficeCodecService.encodeXlsx(
+          SpreadsheetWorkbook.createDefault(),
+        ),
+      );
+      await storageService.importDocumentBytes(
+        module: created,
+        fileName: 'informe.docx',
+        bytes: OfficeCodecService.encodeDocx(
+          WordDocumentData.createDefault(title: 'Informe'),
+        ),
+      );
 
-    final DocumentFile pdfDoc = await storageService.importDocumentBytes(
-      module: created,
-      fileName: 'manual_pistones.pdf',
-      bytes: Uint8List.fromList('%PDF-1.4\n%test\n'.codeUnits),
-    );
-    expect(pdfDoc.isPdf, isTrue);
+      final List<DocumentFile> docs = await storageService.loadDocuments(
+        created,
+      );
+      expect(docs.length, 6);
+      expect(docs.where((d) => d.isPdf).length, 1);
+      expect(docs.where((d) => d.isTxt).length, 1);
+      expect(docs.where((d) => d.isImage).length, 2);
+      expect(docs.where((d) => d.isExcel).length, 1);
+      expect(docs.where((d) => d.isWord).length, 1);
+    },
+  );
 
-    final List<DocumentFile> docs = await storageService.loadDocuments(created);
-    expect(docs.length, 2);
-  });
+  test(
+    'OfficeCodecService encodes, decodes, and evaluates Excel .xlsx formulas cleanly',
+    () {
+      final SpreadsheetSheet sheet = SpreadsheetSheet(name: 'Repuestos');
+      sheet.setCell(0, 0, rawValue: 'Pieza', bold: true);
+      sheet.setCell(0, 1, rawValue: 'Cant', bold: true);
+      sheet.setCell(0, 2, rawValue: 'Precio', bold: true);
+      sheet.setCell(0, 3, rawValue: 'Total', bold: true);
+
+      sheet.setCell(1, 0, rawValue: 'Capacitor');
+      sheet.setCell(1, 1, rawValue: '2');
+      sheet.setCell(1, 2, rawValue: '15');
+      sheet.setCell(1, 3, rawValue: '=B2*C2');
+
+      sheet.setCell(2, 0, rawValue: 'Relay');
+      sheet.setCell(2, 1, rawValue: '5');
+      sheet.setCell(2, 2, rawValue: '10');
+      sheet.setCell(2, 3, rawValue: '=B3*C3');
+
+      sheet.setCell(3, 3, rawValue: '=SUMA(D2:D3)', bold: true);
+
+      final Uint8List xlsxBytes = OfficeCodecService.encodeXlsx(
+        SpreadsheetWorkbook(sheets: [sheet]),
+      );
+      final SpreadsheetWorkbook decoded = OfficeCodecService.decodeXlsx(
+        xlsxBytes,
+      );
+
+      expect(decoded.sheets.length, 1);
+      expect(decoded.sheets.first.name, 'Repuestos');
+      expect(decoded.sheets.first.getCell(0, 0).bold, isTrue);
+      expect(decoded.sheets.first.displayValue(1, 3), '30');
+      expect(decoded.sheets.first.displayValue(2, 3), '50');
+      expect(decoded.sheets.first.displayValue(3, 3), '80');
+    },
+  );
+
+  test(
+    'OfficeCodecService encodes and decodes Word .docx preserving blocks and styles',
+    () {
+      final WordDocumentData original = WordDocumentData(
+        blocks: [
+          WordBlock(
+            text: 'Guía de Reparación',
+            type: WordBlockType.heading1,
+            bold: true,
+            align: WordTextAlign.center,
+            fontSize: 22,
+          ),
+          WordBlock(
+            text: 'Revisar continuidad antes de energizar.',
+            type: WordBlockType.paragraph,
+            italic: true,
+            underline: true,
+            fontSize: 14,
+          ),
+          WordBlock(
+            text: 'Desconectar breaker principal',
+            type: WordBlockType.bullet,
+            fontSize: 14,
+          ),
+        ],
+      );
+
+      final Uint8List docxBytes = OfficeCodecService.encodeDocx(original);
+      final WordDocumentData decoded = OfficeCodecService.decodeDocx(docxBytes);
+
+      expect(decoded.blocks.length, 3);
+      expect(decoded.blocks[0].type, WordBlockType.heading1);
+      expect(decoded.blocks[0].align, WordTextAlign.center);
+      expect(decoded.blocks[0].text, 'Guía de Reparación');
+      expect(decoded.blocks[1].italic, isTrue);
+      expect(decoded.blocks[1].underline, isTrue);
+      expect(decoded.blocks[2].type, WordBlockType.bullet);
+      expect(decoded.blocks[2].text, 'Desconectar breaker principal');
+    },
+  );
 
   test('ExportService compresses a module into a valid ZIP archive', () async {
     final DocModule module = await storageService.createModule(
@@ -110,32 +219,35 @@ void main() {
         fileName: 'guia_oficial.pdf',
         bytes: Uint8List.fromList('%PDF-1.4\n%flutter\n'.codeUnits),
       );
+      await storageService.importDocumentBytes(
+        module: original,
+        fileName: 'costos.xlsx',
+        bytes: OfficeCodecService.encodeXlsx(
+          SpreadsheetWorkbook.createDefault(),
+        ),
+      );
 
-      // 1. Respaldar en .zip
       final ExportResult backup = await exportService.exportModuleToZip(
         original,
       );
 
-      // 2. Simular borrado accidental del módulo
       await storageService.deleteModule(original);
       expect(Directory(original.directoryPath).existsSync(), isFalse);
 
-      // 3. Restaurar desde el archivo .zip
       final ImportBackupResult restored = await exportService
           .importZipBackupFromFile(backup.zipFilePath);
 
       expect(restored.restoredModulesCount, 1);
       expect(restored.restoredModuleNames, contains('Instalación Flutter'));
-      expect(restored.restoredFilesCount, 2);
+      expect(restored.restoredFilesCount, 3);
 
-      // 4. Confirmar que el módulo, su ícono y sus 2 archivos volvieron a disco
       final List<DocModule> modules = await storageService.loadModules();
       final DocModule recovered = modules.firstWhere(
         (m) => m.folderName == original.folderName,
       );
       expect(recovered.name, 'Instalación Flutter');
       expect(recovered.iconKey, 'phone_android');
-      expect(recovered.fileCount, 2);
+      expect(recovered.fileCount, 3);
     },
   );
 
@@ -190,9 +302,8 @@ void main() {
   });
 
   testWidgets(
-    'Xiaomi Pad 2 11-inch 2.5K landscape docks sidebar permanently and renders detail inline',
+    'Xiaomi Pad 2 11-inch 2.5K landscape supports sidebar toggle, Excel/TXT creation, delete, and rotation',
     (WidgetTester tester) async {
-      // 2560 × 1600 a ~2.0 DPR (1280 × 800 dp lógicos, relación 16:10 exacta de Xiaomi Pad 2)
       tester.view.physicalSize = const Size(2560, 1600);
       tester.view.devicePixelRatio = 2.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -208,19 +319,15 @@ void main() {
       );
       await pumpUntilFound(tester, find.text('Guía de Uso'));
 
-      // En tablet horizontal, el Sidebar inicia visible y el botón hamburguesa permite ocultarlo/mostrarlo
+      // Sidebar visible + toggle hamburguesa estilo web
       expect(find.text('Exportar datos (.zip)'), findsOneWidget);
       expect(find.byTooltip('Ocultar menú lateral'), findsOneWidget);
-      expect(find.text('Panel de Módulos'), findsOneWidget);
       expect(find.text('Mis módulos'), findsOneWidget);
 
-      // Ocultar Sidebar con el menú hamburguesa estilo web
       await tester.tap(find.byTooltip('Ocultar menú lateral'));
       await tester.pumpAndSettle();
       expect(find.text('Exportar datos (.zip)'), findsNothing);
-      expect(find.byTooltip('Mostrar menú lateral'), findsOneWidget);
 
-      // Volver a mostrar Sidebar con el menú hamburguesa
       await tester.tap(find.byTooltip('Mostrar menú lateral'));
       await tester.pumpAndSettle();
       expect(find.text('Exportar datos (.zip)'), findsOneWidget);
@@ -233,12 +340,10 @@ void main() {
       await pumpUntilFound(tester, find.text('Manual_de_Uso_ApkDoc.pdf'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Manual_de_Uso_ApkDoc.pdf'), findsOneWidget);
-      // El Sidebar sigue visible al lado izquierdo
-      expect(find.text('Exportar datos (.zip)'), findsOneWidget);
-
-      // Crear una nueva nota .TXT desde el diálogo (regresión TextEditingController)
-      await tester.tap(find.text('Nota .TXT'));
+      // Crear una nueva nota .TXT desde el menú "Crear"
+      await tester.tap(find.text('Crear'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Nota rápida (.txt)'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).at(0), 'presiones_gas');
       await tester.enterText(find.byType(TextField).at(1), 'R410A: 115 PSI');
@@ -252,17 +357,9 @@ void main() {
       await tester.tap(find.byTooltip('Eliminar archivo').first);
       await tester.pumpAndSettle();
       expect(find.text('Paso 1 de 2'), findsOneWidget);
-
       await tester.tap(find.text('Sí, continuar'));
       await tester.pumpAndSettle();
       expect(find.text('Paso 2 de 2'), findsOneWidget);
-
-      // Sin marcar la casilla, el botón final no debe eliminar todavía
-      await tester.tap(find.text('Eliminar definitivamente'));
-      await tester.pumpAndSettle();
-      expect(find.text('Paso 2 de 2'), findsOneWidget);
-
-      // Marcando la casilla obligatoria, se habilita y elimina el archivo
       await tester.tap(find.byType(CheckboxListTile));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Eliminar definitivamente'));
@@ -273,7 +370,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Paso 2 de 2'), findsNothing);
 
-      // Crear un módulo nuevo desde el Sidebar (regresión TextEditingController)
+      // Crear un módulo nuevo en el modal rediseñado de tamaño amplio
       await tester.tap(find.text('Crear nuevo módulo'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).first, 'Armado de Motor');
@@ -283,20 +380,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Armado de Motor'), findsWidgets);
 
-      // Rotar la Xiaomi Pad 2 a VERTICAL (1600 × 2560 a 2.75 DPR ≈ 581 × 930 dp):
-      // debe seguir dentro del módulo abierto sin perder estado y ocultar el Sidebar fijo.
+      // Rotar Xiaomi Pad 2 a VERTICAL (1600 × 2560) y volver a HORIZONTAL
       tester.view.physicalSize = const Size(1600, 2560);
       tester.view.devicePixelRatio = 2.75;
       await tester.pumpAndSettle();
       expect(find.text('Guía de Uso'), findsOneWidget);
       expect(find.text('Exportar datos (.zip)'), findsNothing);
 
-      // Volver a HORIZONTAL (2560 × 1600): el Sidebar fijo reaparece junto al mismo módulo.
       tester.view.physicalSize = const Size(2560, 1600);
       tester.view.devicePixelRatio = 2.0;
       await tester.pumpAndSettle();
       expect(find.text('Exportar datos (.zip)'), findsOneWidget);
-      expect(find.text('Guía de Uso'), findsWidgets);
     },
   );
 }

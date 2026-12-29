@@ -16,6 +16,9 @@ abstract final class AppColors {
   static const Color textSecondary = Color(0xFF666B8F);
   static const Color pdfBadge = Color(0xFFD9534F);
   static const Color txtBadge = Color(0xFF424874);
+  static const Color excelBadge = Color(0xFF217346);
+  static const Color wordBadge = Color(0xFF2B579A);
+  static const Color imageBadge = Color(0xFF7C5CBF);
 }
 
 abstract final class AppTheme {

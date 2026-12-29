@@ -1,10 +1,15 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:apk_doc/models/document_file_model.dart';
 import 'package:apk_doc/models/module_model.dart';
+import 'package:apk_doc/pages/excel_editor_page.dart';
+import 'package:apk_doc/pages/image_viewer_page.dart';
 import 'package:apk_doc/pages/pdf_viewer_page.dart';
 import 'package:apk_doc/pages/txt_viewer_page.dart';
+import 'package:apk_doc/pages/word_editor_page.dart';
 import 'package:apk_doc/services/export_service.dart';
+import 'package:apk_doc/services/office_codec_service.dart';
 import 'package:apk_doc/services/storage_service.dart';
 import 'package:apk_doc/theme/app_theme.dart';
 import 'package:apk_doc/widgets/double_confirm_delete_dialog.dart';
@@ -16,25 +21,21 @@ import 'package:share_plus/share_plus.dart';
 
 enum DocumentViewMode { list, canvas }
 
-enum DocumentTypeFilter { all, pdf, txt }
+enum DocumentTypeFilter { all, pdf, image, excel, word, txt }
 
 /// Pantalla interior de un módulo seleccionado.
-/// Funciona tanto como pantalla independiente (teléfono / tablet vertical)
-/// como panel derecho integrado junto al Sidebar fijo (tablet 11" horizontal).
-/// Renderiza todos los `.pdf` y `.txt` en formato **Lista** o **Canvas (Cuadrícula visual)**.
+/// Soporta PDF, Excel (`.xlsx`, `.xls`, `.csv`), Word (`.docx`, `.doc`),
+/// Imágenes (`.jpg`, `.png`, `.webp`, `.heic`, etc.) y Notas `.txt`
+/// en formato **Lista** o **Canvas (Cuadrícula visual)**, además de creación
+/// y edición directa de hojas Excel y documentos Word tipo PC.
 class ModuleDetailPage extends StatefulWidget {
   final DocModule module;
   final StorageService storageService;
   final ExportService exportService;
 
-  /// Si se proporciona (modo tablet con Sidebar fijo), se usa en lugar de `Navigator.pop`.
   final VoidCallback? onBackToModules;
-
-  /// Botón tipo menú hamburguesa para ocultar/mostrar el Sidebar en modo tablet/web.
   final VoidCallback? onToggleSidebar;
   final bool isSidebarOpen;
-
-  /// Notifica al padre cuando cambia el número de archivos (importar, crear o eliminar).
   final VoidCallback? onDocumentsChanged;
 
   const ModuleDetailPage({
@@ -116,8 +117,20 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
 
   List<DocumentFile> get _filteredDocuments {
     return _documents.where((doc) {
-      if (_filter == DocumentTypeFilter.pdf && !doc.isPdf) return false;
-      if (_filter == DocumentTypeFilter.txt && !doc.isTxt) return false;
+      switch (_filter) {
+        case DocumentTypeFilter.pdf:
+          if (!doc.isPdf) return false;
+        case DocumentTypeFilter.image:
+          if (!doc.isImage) return false;
+        case DocumentTypeFilter.excel:
+          if (!doc.isExcel) return false;
+        case DocumentTypeFilter.word:
+          if (!doc.isWord) return false;
+        case DocumentTypeFilter.txt:
+          if (!doc.isTxt) return false;
+        case DocumentTypeFilter.all:
+          break;
+      }
       if (_searchQuery.isNotEmpty) {
         return doc.name.toLowerCase().contains(_searchQuery.toLowerCase());
       }
@@ -128,9 +141,9 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
   Future<void> _importFilesFromDevice() async {
     try {
       final List<PlatformFile> pickedFiles = await FilePicker.pickFiles(
-        dialogTitle: 'Seleccionar archivos PDF o TXT',
+        dialogTitle: 'Seleccionar PDF, Excel, Word, Fotos o TXT',
         type: FileType.custom,
-        allowedExtensions: const ['pdf', 'txt'],
+        allowedExtensions: DocumentExtensions.pickerList,
       );
       if (pickedFiles.isEmpty) return;
 
@@ -151,8 +164,8 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
         SnackBar(
           content: Text(
             importedCount == 1
-                ? 'Se importó 1 documento al módulo'
-                : 'Se importaron $importedCount documentos al módulo',
+                ? 'Se importó 1 archivo al módulo'
+                : 'Se importaron $importedCount archivos al módulo',
           ),
         ),
       );
@@ -182,17 +195,80 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
     }
   }
 
+  Future<void> _openCreateExcelDialog() async {
+    final String? name = await showDialog<String>(
+      context: context,
+      builder: (_) => const _CreateOfficeFileDialog(
+        title: 'Nueva hoja de Excel',
+        hintText: 'Ej: presupuesto_repuestos',
+        suffixExtension: '.xlsx',
+        accentColor: AppColors.excelBadge,
+        icon: Icons.table_chart_rounded,
+      ),
+    );
+    if (name == null || name.trim().isEmpty) return;
+
+    final String fileName = name.toLowerCase().endsWith('.xlsx')
+        ? name
+        : '$name.xlsx';
+    final Uint8List bytes = OfficeCodecService.encodeXlsx(
+      SpreadsheetWorkbook.createDefault(),
+    );
+    final DocumentFile createdDoc = await widget.storageService
+        .importDocumentBytes(
+          module: _module,
+          fileName: fileName,
+          bytes: bytes,
+        );
+    await _loadDocuments(notifyParent: true);
+    if (!mounted) return;
+    await _openDocument(createdDoc);
+  }
+
+  Future<void> _openCreateWordDialog() async {
+    final String? name = await showDialog<String>(
+      context: context,
+      builder: (_) => const _CreateOfficeFileDialog(
+        title: 'Nuevo documento Word',
+        hintText: 'Ej: informe_diagnostico',
+        suffixExtension: '.docx',
+        accentColor: AppColors.wordBadge,
+        icon: Icons.description_rounded,
+      ),
+    );
+    if (name == null || name.trim().isEmpty) return;
+
+    final String cleanTitle = name.replaceAll(
+      RegExp(r'\.docx$', caseSensitive: false),
+      '',
+    );
+    final String fileName = '$cleanTitle.docx';
+    final Uint8List bytes = OfficeCodecService.encodeDocx(
+      WordDocumentData.createDefault(title: cleanTitle),
+    );
+    final DocumentFile createdDoc = await widget.storageService
+        .importDocumentBytes(
+          module: _module,
+          fileName: fileName,
+          bytes: bytes,
+        );
+    await _loadDocuments(notifyParent: true);
+    if (!mounted) return;
+    await _openDocument(createdDoc);
+  }
+
   void _showAddDocumentSheet() {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: AppColors.background,
-      constraints: const BoxConstraints(maxWidth: 540),
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 560),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetContext) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -220,8 +296,9 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                 const SizedBox(height: 14),
                 _SheetActionCard(
                   icon: Icons.upload_file_rounded,
-                  title: 'Importar PDF o TXT del dispositivo',
-                  subtitle: 'Copia los archivos a la carpeta real del módulo',
+                  iconColor: AppColors.primary,
+                  title: 'Importar archivos del dispositivo',
+                  subtitle: 'PDF, Excel, Word, fotos (JPG/PNG/WEBP) o TXT',
                   onTap: () {
                     Navigator.of(sheetContext).pop();
                     _importFilesFromDevice();
@@ -229,9 +306,32 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                 ),
                 const SizedBox(height: 10),
                 _SheetActionCard(
+                  icon: Icons.table_chart_rounded,
+                  iconColor: AppColors.excelBadge,
+                  title: 'Crear hoja de Excel (.xlsx)',
+                  subtitle: 'Editor de celdas con fórmulas (=SUMA) y hojas',
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    _openCreateExcelDialog();
+                  },
+                ),
+                const SizedBox(height: 10),
+                _SheetActionCard(
+                  icon: Icons.description_rounded,
+                  iconColor: AppColors.wordBadge,
+                  title: 'Crear documento Word (.docx)',
+                  subtitle: 'Editor en hoja A4 con títulos, estilos y viñetas',
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    _openCreateWordDialog();
+                  },
+                ),
+                const SizedBox(height: 10),
+                _SheetActionCard(
                   icon: Icons.edit_note_rounded,
-                  title: 'Crear nueva nota .TXT',
-                  subtitle: 'Redacta apuntes rápidos o checklist técnicos',
+                  iconColor: AppColors.txtBadge,
+                  title: 'Crear nota rápida (.txt)',
+                  subtitle: 'Apuntes simples de texto sin formato',
                   onTap: () {
                     Navigator.of(sheetContext).pop();
                     _openCreateTxtDialog();
@@ -246,46 +346,67 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
   }
 
   Future<void> _openDocument(DocumentFile doc) async {
-    if (doc.isPdf) {
-      final bool? changed = await Navigator.of(context).push<bool>(
-        MaterialPageRoute<bool>(
-          builder: (_) => PdfViewerPage(
-            document: doc,
-            storageService: widget.storageService,
+    bool? changed;
+    switch (doc.category) {
+      case DocumentCategory.pdf:
+        changed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute<bool>(
+            builder: (_) => PdfViewerPage(
+              document: doc,
+              storageService: widget.storageService,
+            ),
           ),
-        ),
-      );
-      if (changed == true) {
-        await _loadDocuments(notifyParent: true);
-      }
-      return;
+        );
+      case DocumentCategory.image:
+        changed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute<bool>(
+            builder: (_) => ImageViewerPage(
+              document: doc,
+              storageService: widget.storageService,
+            ),
+          ),
+        );
+      case DocumentCategory.excel:
+        changed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute<bool>(
+            builder: (_) => ExcelEditorPage(
+              module: _module,
+              document: doc,
+              storageService: widget.storageService,
+            ),
+          ),
+        );
+      case DocumentCategory.word:
+        changed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute<bool>(
+            builder: (_) => WordEditorPage(
+              module: _module,
+              document: doc,
+              storageService: widget.storageService,
+            ),
+          ),
+        );
+      case DocumentCategory.text:
+        changed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute<bool>(
+            builder: (_) => TxtViewerPage(
+              module: _module,
+              document: doc,
+              storageService: widget.storageService,
+            ),
+          ),
+        );
     }
 
-    if (doc.isTxt) {
-      final bool? changed = await Navigator.of(context).push<bool>(
-        MaterialPageRoute<bool>(
-          builder: (_) => TxtViewerPage(
-            module: _module,
-            document: doc,
-            storageService: widget.storageService,
-          ),
-        ),
-      );
-      if (changed == true) {
-        await _loadDocuments(notifyParent: true);
-      }
+    if (changed == true) {
+      await _loadDocuments(notifyParent: true);
     }
   }
 
   Future<void> _shareDocument(DocumentFile doc) async {
     await SharePlus.instance.share(
       ShareParams(
-        files: [
-          XFile(
-            doc.path,
-            mimeType: doc.isPdf ? 'application/pdf' : 'text/plain',
-          ),
-        ],
+        files: [XFile(doc.path, mimeType: doc.mimeType)],
         subject: doc.name,
       ),
     );
@@ -326,6 +447,36 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
       widget.onBackToModules!();
     } else {
       Navigator.of(context).pop(true);
+    }
+  }
+
+  Color _badgeColorFor(DocumentFile doc) {
+    switch (doc.category) {
+      case DocumentCategory.pdf:
+        return AppColors.pdfBadge;
+      case DocumentCategory.excel:
+        return AppColors.excelBadge;
+      case DocumentCategory.word:
+        return AppColors.wordBadge;
+      case DocumentCategory.image:
+        return AppColors.imageBadge;
+      case DocumentCategory.text:
+        return AppColors.txtBadge;
+    }
+  }
+
+  IconData _iconFor(DocumentFile doc) {
+    switch (doc.category) {
+      case DocumentCategory.pdf:
+        return Icons.picture_as_pdf_rounded;
+      case DocumentCategory.excel:
+        return Icons.table_chart_rounded;
+      case DocumentCategory.word:
+        return Icons.description_rounded;
+      case DocumentCategory.image:
+        return Icons.image_rounded;
+      case DocumentCategory.text:
+        return Icons.article_rounded;
     }
   }
 
@@ -397,7 +548,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
           body: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Cabecera inspirada en la pantalla "Documents" de la referencia
+              // Cabecera del módulo + accesos rápidos en pantallas anchas
               Padding(
                 padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 12),
                 child: Row(
@@ -425,7 +576,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: isWidePane ? 26 : 22,
+                              fontSize: isWidePane ? 25 : 21,
                               fontWeight: FontWeight.w800,
                               color: AppColors.primary,
                               letterSpacing: -0.4,
@@ -444,17 +595,114 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                       ),
                     ),
                     if (isWidePane) ...[
-                      const SizedBox(width: 12),
-                      OutlinedButton.icon(
-                        onPressed: _openCreateTxtDialog,
-                        icon: const Icon(Icons.edit_note_rounded, size: 18),
-                        label: const Text('Nota .TXT'),
+                      const SizedBox(width: 8),
+                      PopupMenuButton<String>(
+                        tooltip: 'Crear archivo nuevo',
+                        onSelected: (value) {
+                          if (value == 'excel') _openCreateExcelDialog();
+                          if (value == 'word') _openCreateWordDialog();
+                          if (value == 'txt') _openCreateTxtDialog();
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'excel',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.table_chart_rounded,
+                                  size: 18,
+                                  color: AppColors.excelBadge,
+                                ),
+                                SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    'Hoja Excel (.xlsx)',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'word',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.description_rounded,
+                                  size: 18,
+                                  color: AppColors.wordBadge,
+                                ),
+                                SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    'Documento Word (.docx)',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'txt',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.edit_note_rounded,
+                                  size: 18,
+                                  color: AppColors.primary,
+                                ),
+                                SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    'Nota rápida (.txt)',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.cardWhite,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: AppColors.accent),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.add_box_outlined,
+                                size: 18,
+                                color: AppColors.primary,
+                              ),
+                              SizedBox(width: 6),
+                              Text(
+                                'Crear',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.primary,
+                                ),
+                              ),
+                              SizedBox(width: 2),
+                              Icon(
+                                Icons.arrow_drop_down_rounded,
+                                size: 20,
+                                color: AppColors.primary,
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                       const SizedBox(width: 8),
                       FilledButton.icon(
                         onPressed: _importFilesFromDevice,
                         icon: const Icon(Icons.upload_file_rounded, size: 18),
-                        label: const Text('Importar PDF/TXT'),
+                        label: const Text('Importar'),
                       ),
                     ],
                   ],
@@ -472,7 +720,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                       onChanged: (value) =>
                           setState(() => _searchQuery = value),
                       decoration: const InputDecoration(
-                        hintText: 'Buscar PDF o TXT por nombre...',
+                        hintText: 'Buscar archivo por nombre...',
                         prefixIcon: Icon(
                           Icons.search_rounded,
                           color: AppColors.primary,
@@ -483,7 +731,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                   ),
                 ),
 
-              // Barra de filtros (Todos / PDF / TXT) + Switch Lista vs Canvas
+              // Barra de filtros por tipo + Switch Lista vs Canvas
               Padding(
                 padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 14),
                 child: Row(
@@ -500,7 +748,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                                 () => _filter = DocumentTypeFilter.all,
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
                             _FilterPill(
                               label: 'PDF',
                               selected: _filter == DocumentTypeFilter.pdf,
@@ -508,7 +756,31 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                                 () => _filter = DocumentTypeFilter.pdf,
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
+                            _FilterPill(
+                              label: 'Imágenes',
+                              selected: _filter == DocumentTypeFilter.image,
+                              onTap: () => setState(
+                                () => _filter = DocumentTypeFilter.image,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _FilterPill(
+                              label: 'Excel',
+                              selected: _filter == DocumentTypeFilter.excel,
+                              onTap: () => setState(
+                                () => _filter = DocumentTypeFilter.excel,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _FilterPill(
+                              label: 'Word',
+                              selected: _filter == DocumentTypeFilter.word,
+                              onTap: () => setState(
+                                () => _filter = DocumentTypeFilter.word,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
                             _FilterPill(
                               label: 'TXT',
                               selected: _filter == DocumentTypeFilter.txt,
@@ -587,7 +859,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
       child: Padding(
         padding: const EdgeInsets.all(28),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
+          constraints: const BoxConstraints(maxWidth: 440),
           child: Container(
             padding: const EdgeInsets.all(26),
             decoration: BoxDecoration(
@@ -627,7 +899,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                 Text(
                   hasFilter
                       ? 'Prueba limpiar el filtro o cambiar tu búsqueda.'
-                      : 'Importa tus manuales en formato PDF o crea una guía rápida en TXT.',
+                      : 'Importa PDFs, fotos, Excel o Word, o crea una hoja de cálculo o documento Word directamente aquí.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 13,
@@ -636,10 +908,27 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                 ),
                 if (!hasFilter) ...[
                   const SizedBox(height: 18),
-                  FilledButton.icon(
-                    onPressed: _importFilesFromDevice,
-                    icon: const Icon(Icons.upload_file_rounded, size: 18),
-                    label: const Text('Importar PDF / TXT'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _importFilesFromDevice,
+                        icon: const Icon(Icons.upload_file_rounded, size: 18),
+                        label: const Text('Importar'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _openCreateExcelDialog,
+                        icon: const Icon(Icons.table_chart_rounded, size: 18),
+                        label: const Text('Excel'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _openCreateWordDialog,
+                        icon: const Icon(Icons.description_rounded, size: 18),
+                        label: const Text('Word'),
+                      ),
+                    ],
                   ),
                 ],
               ],
@@ -650,9 +939,6 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
     );
   }
 
-  /// Renderizado adaptativo en formato LISTA:
-  /// - En móvil / vertical: 1 columna.
-  /// - En tablet 11" horizontal (>= 700dp): 2 columnas ordenadas para aprovechar la pantalla 2.5K.
   Widget _buildResponsiveListView(
     List<DocumentFile> docs,
     double width,
@@ -666,7 +952,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
           crossAxisCount: 2,
           crossAxisSpacing: 14,
           mainAxisSpacing: 12,
-          mainAxisExtent: 80,
+          mainAxisExtent: 82,
         ),
         itemBuilder: (context, index) => _buildListCard(docs[index]),
       );
@@ -681,6 +967,8 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
   }
 
   Widget _buildListCard(DocumentFile doc) {
+    final Color badgeColor = _badgeColorFor(doc);
+
     return Container(
       decoration: BoxDecoration(
         color: AppColors.cardWhite,
@@ -696,23 +984,37 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             child: Row(
               children: [
-                Container(
-                  width: 46,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: doc.isPdf
-                        ? AppColors.pdfBadge.withValues(alpha: 0.12)
-                        : AppColors.surfaceSoft,
-                    borderRadius: BorderRadius.circular(14),
+                if (doc.isImage)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.file(
+                      File(doc.path),
+                      width: 46,
+                      height: 46,
+                      fit: BoxFit.cover,
+                      cacheWidth: 160,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 46,
+                        height: 46,
+                        color: badgeColor.withValues(alpha: 0.14),
+                        child: Icon(
+                          Icons.image_rounded,
+                          color: badgeColor,
+                          size: 24,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.13),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(_iconFor(doc), color: badgeColor, size: 24),
                   ),
-                  child: Icon(
-                    doc.isPdf
-                        ? Icons.picture_as_pdf_rounded
-                        : Icons.article_rounded,
-                    color: doc.isPdf ? AppColors.pdfBadge : AppColors.primary,
-                    size: 24,
-                  ),
-                ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
@@ -732,7 +1034,10 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                       const SizedBox(height: 4),
                       Row(
                         children: [
-                          _ExtensionBadge(isPdf: doc.isPdf),
+                          _ExtensionBadge(
+                            label: doc.badgeLabel,
+                            color: badgeColor,
+                          ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
@@ -768,8 +1073,6 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
     );
   }
 
-  /// Renderizado adaptativo en formato CANVAS (tarjetas con miniatura/hoja):
-  /// Ajusta automáticamente de 2 columnas (teléfono) hasta 5 columnas (tablet 11" 2.5K).
   Widget _buildResponsiveCanvasView(
     List<DocumentFile> docs,
     double width,
@@ -793,6 +1096,8 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
       ),
       itemBuilder: (context, index) {
         final DocumentFile doc = docs[index];
+        final Color badgeColor = _badgeColorFor(doc);
+
         return Container(
           decoration: BoxDecoration(
             color: AppColors.cardWhite,
@@ -819,7 +1124,6 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                     Expanded(
                       child: Container(
                         width: double.infinity,
-                        padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
                           color: AppColors.background,
                           borderRadius: BorderRadius.circular(14),
@@ -827,16 +1131,18 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                             color: AppColors.surfaceSoft.withValues(alpha: 0.9),
                           ),
                         ),
+                        clipBehavior: Clip.antiAlias,
                         child: Stack(
+                          fit: StackFit.expand,
                           children: [
-                            if (doc.isTxt)
-                              _TxtCanvasPreview(preview: doc.textPreview ?? '')
-                            else
-                              const _PdfCanvasPreview(),
+                            _buildCanvasPreview(doc, badgeColor),
                             Positioned(
-                              top: 0,
-                              right: 0,
-                              child: _ExtensionBadge(isPdf: doc.isPdf),
+                              top: 8,
+                              right: 8,
+                              child: _ExtensionBadge(
+                                label: doc.badgeLabel,
+                                color: badgeColor,
+                              ),
                             ),
                           ],
                         ),
@@ -905,6 +1211,41 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
     );
   }
 
+  Widget _buildCanvasPreview(DocumentFile doc, Color badgeColor) {
+    switch (doc.category) {
+      case DocumentCategory.image:
+        return Image.file(
+          File(doc.path),
+          fit: BoxFit.cover,
+          cacheWidth: 360,
+          errorBuilder: (_, _, _) => _StylizedDocPreview(
+            icon: Icons.image_rounded,
+            color: badgeColor,
+          ),
+        );
+      case DocumentCategory.text:
+        return Padding(
+          padding: const EdgeInsets.all(10),
+          child: _TxtCanvasPreview(preview: doc.textPreview ?? ''),
+        );
+      case DocumentCategory.excel:
+        return _StylizedDocPreview(
+          icon: Icons.table_chart_rounded,
+          color: badgeColor,
+        );
+      case DocumentCategory.word:
+        return _StylizedDocPreview(
+          icon: Icons.description_rounded,
+          color: badgeColor,
+        );
+      case DocumentCategory.pdf:
+        return _StylizedDocPreview(
+          icon: Icons.picture_as_pdf_rounded,
+          color: badgeColor,
+        );
+    }
+  }
+
   PopupMenuButton<String> _buildDocPopupMenu(
     DocumentFile doc, {
     bool compact = false,
@@ -932,7 +1273,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                 color: AppColors.primary,
               ),
               SizedBox(width: 10),
-              Text('Abrir'),
+              Text('Abrir / Editar'),
             ],
           ),
         ),
@@ -976,6 +1317,98 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
       'Dic',
     ];
     return '${date.day} ${months[date.month - 1]}';
+  }
+}
+
+class _CreateOfficeFileDialog extends StatefulWidget {
+  final String title;
+  final String hintText;
+  final String suffixExtension;
+  final Color accentColor;
+  final IconData icon;
+
+  const _CreateOfficeFileDialog({
+    required this.title,
+    required this.hintText,
+    required this.suffixExtension,
+    required this.accentColor,
+    required this.icon,
+  });
+
+  @override
+  State<_CreateOfficeFileDialog> createState() =>
+      _CreateOfficeFileDialogState();
+}
+
+class _CreateOfficeFileDialogState extends State<_CreateOfficeFileDialog> {
+  final TextEditingController _nameController = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final String clean = _nameController.text.trim();
+    if (clean.isEmpty) {
+      setState(() => _errorText = 'Escribe un nombre para el archivo');
+      return;
+    }
+    Navigator.of(context).pop(clean);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: widget.accentColor.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(widget.icon, color: widget.accentColor, size: 20),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: Text(widget.title)),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: TextField(
+            controller: _nameController,
+            autofocus: true,
+            onSubmitted: (_) => _submit(),
+            onChanged: (_) {
+              if (_errorText != null) setState(() => _errorText = null);
+            },
+            decoration: InputDecoration(
+              labelText: 'Nombre del archivo',
+              hintText: widget.hintText,
+              suffixText: widget.suffixExtension,
+              errorText: _errorText,
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: widget.accentColor),
+          onPressed: _submit,
+          child: const Text('Crear y abrir'),
+        ),
+      ],
+    );
   }
 }
 
@@ -1100,8 +1533,11 @@ class _CreateTxtNoteDialogState extends State<_CreateTxtNoteDialog> {
   }
 }
 
-class _PdfCanvasPreview extends StatelessWidget {
-  const _PdfCanvasPreview();
+class _StylizedDocPreview extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+
+  const _StylizedDocPreview({required this.icon, required this.color});
 
   @override
   Widget build(BuildContext context) {
@@ -1113,14 +1549,10 @@ class _PdfCanvasPreview extends StatelessWidget {
             width: 52,
             height: 52,
             decoration: BoxDecoration(
-              color: AppColors.pdfBadge.withValues(alpha: 0.14),
+              color: color.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(16),
             ),
-            child: const Icon(
-              Icons.picture_as_pdf_rounded,
-              color: AppColors.pdfBadge,
-              size: 30,
-            ),
+            child: Icon(icon, color: color, size: 30),
           ),
           const SizedBox(height: 10),
           Container(
@@ -1136,7 +1568,7 @@ class _PdfCanvasPreview extends StatelessWidget {
             width: 48,
             height: 4,
             decoration: BoxDecoration(
-              color: AppColors.accent.withValues(alpha: 0.55),
+              color: color.withValues(alpha: 0.35),
               borderRadius: BorderRadius.circular(4),
             ),
           ),
@@ -1170,20 +1602,21 @@ class _TxtCanvasPreview extends StatelessWidget {
 }
 
 class _ExtensionBadge extends StatelessWidget {
-  final bool isPdf;
+  final String label;
+  final Color color;
 
-  const _ExtensionBadge({required this.isPdf});
+  const _ExtensionBadge({required this.label, required this.color});
 
   @override
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
       decoration: BoxDecoration(
-        color: isPdf ? AppColors.pdfBadge : AppColors.primary,
+        color: color,
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(
-        isPdf ? 'PDF' : 'TXT',
+        label,
         style: const TextStyle(
           color: Colors.white,
           fontSize: 9.5,
@@ -1275,12 +1708,14 @@ class _ViewToggleButton extends StatelessWidget {
 
 class _SheetActionCard extends StatelessWidget {
   final IconData icon;
+  final Color iconColor;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
 
   const _SheetActionCard({
     required this.icon,
+    required this.iconColor,
     required this.title,
     required this.subtitle,
     required this.onTap,
@@ -1306,10 +1741,10 @@ class _SheetActionCard extends StatelessWidget {
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
-                  color: AppColors.surfaceSoft,
+                  color: iconColor.withValues(alpha: 0.13),
                   borderRadius: BorderRadius.circular(13),
                 ),
-                child: Icon(icon, color: AppColors.primary, size: 22),
+                child: Icon(icon, color: iconColor, size: 22),
               ),
               const SizedBox(width: 14),
               Expanded(

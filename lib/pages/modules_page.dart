@@ -815,21 +815,91 @@ class _ModuleFormDialogState extends State<_ModuleFormDialog> {
   @override
   Widget build(BuildContext context) {
     final List<ModuleIconOption> visibleIcons = _visibleIcons;
+    final Size screenSize = MediaQuery.sizeOf(context);
+    final double dialogWidth = (screenSize.width - 32).clamp(320.0, 640.0);
+    final double dialogMaxHeight = (screenSize.height * 0.86).clamp(
+      380.0,
+      680.0,
+    );
+    final int iconColumns = dialogWidth >= 560
+        ? 5
+        : dialogWidth >= 430
+        ? 4
+        : 3;
 
-    return AlertDialog(
-      title: Text(_isEditing ? 'Editar módulo' : 'Nuevo módulo'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 500),
-        child: SizedBox(
-          width: double.maxFinite,
-          child: SingleChildScrollView(
-            // Padding superior para evitar que el label flotante del TextField se recorte.
-            padding: const EdgeInsets.only(top: 10),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
+    return Dialog(
+      backgroundColor: AppColors.background,
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: dialogWidth,
+          maxHeight: dialogMaxHeight,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Cabecera con vista previa en vivo del ícono elegido
+              Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: AppColors.primary,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(
+                      ModuleIcons.fromKey(_selectedIconKey),
+                      color: Colors.white,
+                      size: 23,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _isEditing ? 'Editar módulo' : 'Nuevo módulo',
+                          style: const TextStyle(
+                            fontSize: 19,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                        const Text(
+                          'Define el nombre y elige un ícono identificativo',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Cerrar',
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.of(context).pop(false),
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+
+              // Campo de nombre con espacio superior suficiente para el label flotante
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: TextField(
                   controller: _nameController,
                   autofocus: true,
                   textCapitalization: TextCapitalization.sentences,
@@ -841,138 +911,194 @@ class _ModuleFormDialogState extends State<_ModuleFormDialog> {
                   decoration: InputDecoration(
                     labelText: 'Nombre del módulo',
                     hintText: 'Ej: Armado de motor',
-                    floatingLabelBehavior: FloatingLabelBehavior.auto,
                     errorText: _errorText,
                   ),
                 ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Elige un ícono identificativo:',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
-                        ),
+              ),
+              const SizedBox(height: 16),
+
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Categoría de ícono',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
                       ),
                     ),
-                    Text(
-                      '${ModuleIcons.available.length} disponibles',
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: AppColors.textSecondary,
-                      ),
+                  ),
+                  Text(
+                    '${visibleIcons.length} de ${ModuleIcons.available.length}',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: AppColors.textSecondary,
                     ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                // Filtro rápido por categoría de íconos
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: ModuleIcons.categories.map((category) {
-                      final bool active = category == _selectedCategory;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: InkWell(
-                          onTap: () =>
-                              setState(() => _selectedCategory = category),
-                          borderRadius: BorderRadius.circular(16),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              // Filtro horizontal por categoría
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: ModuleIcons.categories.map((category) {
+                    final bool active = category == _selectedCategory;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InkWell(
+                        onTap: () =>
+                            setState(() => _selectedCategory = category),
+                        borderRadius: BorderRadius.circular(18),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: active
+                                ? AppColors.primary
+                                : AppColors.cardWhite,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
                               color: active
                                   ? AppColors.primary
-                                  : AppColors.cardWhite,
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: active
-                                    ? AppColors.primary
-                                    : AppColors.surfaceSoft,
-                              ),
-                            ),
-                            child: Text(
-                              category,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: active
-                                    ? Colors.white
-                                    : AppColors.textPrimary,
-                              ),
+                                  : AppColors.surfaceSoft,
                             ),
                           ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 210),
-                  child: SingleChildScrollView(
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: visibleIcons.map((option) {
-                        final bool isSelected = option.key == _selectedIconKey;
-                        return ChoiceChip(
-                          avatar: Icon(
-                            option.icon,
-                            size: 18,
-                            color: isSelected
-                                ? Colors.white
-                                : AppColors.primary,
-                          ),
-                          label: Text(
-                            option.label,
+                          child: Text(
+                            category,
                             style: TextStyle(
                               fontSize: 12,
-                              color: isSelected
+                              fontWeight: FontWeight.w600,
+                              color: active
                                   ? Colors.white
                                   : AppColors.textPrimary,
                             ),
                           ),
-                          selected: isSelected,
-                          selectedColor: AppColors.primary,
-                          checkmarkColor: Colors.white,
-                          showCheckmark: false,
-                          onSelected: (_) {
-                            setState(() {
-                              _selectedIconKey = option.key;
-                            });
-                          },
-                        );
-                      }).toList(),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // Cuadrícula amplia y scrollable para elegir íconos sin colapsar el modal
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.cardWhite,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: AppColors.surfaceSoft),
+                  ),
+                  child: GridView.builder(
+                    itemCount: visibleIcons.length,
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: iconColumns,
+                      crossAxisSpacing: 8,
+                      mainAxisSpacing: 8,
+                      childAspectRatio: 1.08,
                     ),
+                    itemBuilder: (context, index) {
+                      final ModuleIconOption option = visibleIcons[index];
+                      final bool isSelected = option.key == _selectedIconKey;
+                      return Material(
+                        color: isSelected
+                            ? AppColors.primary
+                            : AppColors.background,
+                        borderRadius: BorderRadius.circular(14),
+                        child: InkWell(
+                          onTap: () =>
+                              setState(() => _selectedIconKey = option.key),
+                          borderRadius: BorderRadius.circular(14),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: isSelected
+                                    ? AppColors.primary
+                                    : AppColors.surfaceSoft,
+                                width: isSelected ? 1.5 : 1,
+                              ),
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  option.icon,
+                                  size: 24,
+                                  color: isSelected
+                                      ? Colors.white
+                                      : AppColors.primary,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  option.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: isSelected
+                                        ? FontWeight.w700
+                                        : FontWeight.w600,
+                                    color: isSelected
+                                        ? Colors.white
+                                        : AppColors.textPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 16),
+
+              // Botones fijos al pie
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.of(context).pop(false),
+                    child: const Text('Cancelar'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    onPressed: _saving ? null : _submit,
+                    icon: Icon(
+                      _isEditing
+                          ? Icons.check_rounded
+                          : Icons.create_new_folder_rounded,
+                      size: 18,
+                    ),
+                    label: Text(
+                      _saving
+                          ? 'Guardando...'
+                          : _isEditing
+                          ? 'Guardar cambios'
+                          : 'Crear carpeta',
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
-          child: const Text('Cancelar'),
-        ),
-        FilledButton(
-          onPressed: _saving ? null : _submit,
-          child: Text(
-            _saving
-                ? 'Guardando...'
-                : _isEditing
-                ? 'Guardar'
-                : 'Crear carpeta',
-          ),
-        ),
-      ],
     );
   }
 }

@@ -18,7 +18,7 @@ import 'package:path_provider/path_provider.dart';
 ///   - `exports/aire_acondicionado_20261228_153000.zip`
 class StorageService {
   static const String metadataFileName = 'module.json';
-  static const Set<String> supportedExtensions = {'pdf', 'txt'};
+  static Set<String> get supportedExtensions => DocumentExtensions.all;
   static const String defaultGuideAssetPath = 'assets/docs/guia_uso_apkdoc.pdf';
   static const String defaultGuideFileName = 'Manual_de_Uso_ApkDoc.pdf';
 
@@ -312,17 +312,18 @@ class StorageService {
     return docs;
   }
 
-  /// Guarda un archivo `.pdf` o `.txt` importado dentro de la carpeta del módulo.
+  /// Guarda un archivo soportado (PDF, Excel, Word, imágenes o TXT) dentro del módulo.
   Future<DocumentFile> importDocumentBytes({
     required DocModule module,
     required String fileName,
     required Uint8List bytes,
+    bool overwrite = false,
   }) async {
     final String safeBase = p.basename(fileName).trim();
     final String ext = p.extension(safeBase).replaceFirst('.', '').toLowerCase();
     if (!supportedExtensions.contains(ext)) {
       throw ArgumentError(
-        'Formato no soportado (.$ext). Solo se permiten archivos .pdf y .txt.',
+        'Formato no soportado (.$ext). Formatos permitidos: PDF, Excel, Word, imágenes y TXT.',
       );
     }
 
@@ -333,10 +334,12 @@ class StorageService {
 
     final String nameWithoutExt = p.basenameWithoutExtension(safeBase);
     String targetName = safeBase;
-    int counter = 2;
-    while (await File(p.join(dir.path, targetName)).exists()) {
-      targetName = '$nameWithoutExt ($counter).$ext';
-      counter++;
+    if (!overwrite) {
+      int counter = 2;
+      while (await File(p.join(dir.path, targetName)).exists()) {
+        targetName = '$nameWithoutExt ($counter).$ext';
+        counter++;
+      }
     }
 
     final File targetFile = File(p.join(dir.path, targetName));
@@ -353,6 +356,17 @@ class StorageService {
       modifiedAt: stat.modified,
       textPreview: ext == 'txt' ? await _readTextPreview(targetFile) : null,
     );
+  }
+
+  /// Sobrescribe directamente los bytes de un documento existente (usado al guardar Excel/Word).
+  Future<void> overwriteDocumentBytes({
+    required DocModule module,
+    required String filePath,
+    required Uint8List bytes,
+  }) async {
+    final File file = File(filePath);
+    await file.writeAsBytes(bytes, flush: true);
+    await _touchModuleTimestamp(module);
   }
 
   /// Crea o actualiza un archivo `.txt` directamente dentro del módulo.
