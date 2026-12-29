@@ -1,19 +1,22 @@
-# Compilado de ApkDoc para Windows (x64)
+# Instalador de ApkDoc para Windows (x64)
 
-Esta carpeta almacena el paquete compilado portable para **Windows 10 / 11 (64 bits)**:
+Esta carpeta almacena el instalador nativo para **Windows 10 / 11 (64 bits)**:
 
-- **`ApkDoc_Windows_x64.zip`**: Se genera automáticamente mediante GitHub Actions (`.github/workflows/build_windows.yml`) cada vez que se hace `push` a la rama `windows` (o al ejecutar manualmente el workflow desde la pestaña **Actions** en GitHub).
+- **`ApkDoc_Setup_v1.1.0.exe`**: Instalador oficial en español generado con **Inno Setup 6** desde GitHub Actions (`.github/workflows/build_windows.yml`).
 
-## Cómo ejecutarlo en Windows
-1. Descarga `ApkDoc_Windows_x64.zip` (desde esta carpeta en la rama `windows` o desde **Actions → Artifacts** en GitHub).
-2. Descomprime la carpeta completa en tu PC (ej. `C:\ApkDoc\`).
-3. Ejecuta **`ApkDoc.exe`** *(mantén las librerías `.dll` y la carpeta `data\` junto al ejecutable)*.
+## Cómo instalar en Windows
+1. Descarga **`ApkDoc_Setup_v1.1.0.exe`** (desde esta carpeta en la rama `windows` o desde **Actions → Artifacts** en GitHub).
+2. Haz doble clic para abrir el asistente de instalación (*Siguiente → Instalar*).
+3. El instalador configura **ApkDoc** como aplicación nativa en Windows:
+   - Crea acceso directo en el **Menú Inicio** y en el **Escritorio** con el ícono de **ApkDoc**.
+   - Registra el programa en **Configuración → Aplicaciones instaladas** con desinstalador limpio.
+   - Guarda tus módulos y archivos en `Documentos\ApkDoc\modulos\`.
 
-## Compilación manual en una PC con Windows
-Si prefieres compilarlo localmente en Windows (requiere Visual Studio 2022 con carga *Desktop development with C++* y Modo de desarrollador activo):
+*(Si Windows SmartScreen muestra un aviso la primera vez por ser un instalador privado sin certificado de pago, haz clic en **Más información → Ejecutar de todas formas**).*
 
+## Generación manual en una PC con Windows
 ```powershell
 flutter pub get
 flutter build windows --release
-Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "dist\windows\ApkDoc_Windows_x64.zip" -Force
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "windows\installer\apk_doc_setup.iss"
 ```
